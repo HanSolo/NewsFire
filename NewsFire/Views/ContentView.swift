@@ -1,0 +1,448 @@
+//
+//  ContentView.swift
+//  NewsFire
+//
+//  Created by Gerrit Grunwald on 09.12.26.
+//
+
+import Foundation
+import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
+
+
+enum SidebarSelection: Hashable {
+    case all
+    case unread
+    case favorites
+    case feed(UUID)
+    case folder(UUID)
+}
+
+struct ContentView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \Feed.title)    private var feeds   : [Feed]
+    @Query(sort: \Folder.name)   private var folders : [Folder]
+
+    @State private var selection           : SidebarSelection? = .all
+    @State private var selectedArticle     : Article?
+    @State private var settingsFeed        : Feed?
+    @State private var showingNewFolder    : Bool              = false
+    @State private var renamingFolder      : Folder?
+    @State private var folderNameDraft     : String            = ""
+    @State private var showingOPMLImporter : Bool              = false
+    @State private var importMessage       : String?
+    @State private var collapsedFolderIDs  : Set<UUID>         = []
+    
+    private static let allowedImportTypes  : [UTType]          = {
+        var types: [UTType] = [.xml, .text]
+        if let opml = UTType(filenameExtension: "opml") {
+            types.append(opml)
+        }
+        return types
+    }()
+    
+    private var unfiledFeeds: [Feed] {
+        feeds.filter { $0.folder == nil }
+    }
+
+    
+    var body: some View {
+        NavigationSplitView {
+            sidebar
+        } content: {
+            ArticleListView(selectedArticle: $selectedArticle, selection: selection, feedIDs: visibleFeedIDs,
+                                        onNewFolder: {
+                                            folderNameDraft = ""
+                                            showingNewFolder = true
+                                        },
+                                        onImportOPML: {
+                                            showingOPMLImporter = true
+                                        },
+                                        onExportOPML: {
+                                            exportOPML()
+                                        })
+            .navigationTitle(listTitle)
+        } detail: {
+            detailPane
+        }
+        .sheet(item: $settingsFeed) { feed in
+            FeedSettingsView(feed: feed)
+        }
+        .alert("New Group", isPresented: $showingNewFolder) {
+            TextField("Group name", text: $folderNameDraft)
+            Button("Create") { createFolder() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Feeds can be dragged onto a group, or moved via the context menu.")
+        }
+        .alert("Rename Group", isPresented: Binding(
+            get: { renamingFolder != nil },
+            set: { if !$0 { renamingFolder = nil } }
+        )) {
+            TextField("Group name", text: $folderNameDraft)
+            Button("Rename") { renameFolder() }
+            Button("Cancel", role: .cancel) { }
+        }
+        .fileImporter(isPresented: $showingOPMLImporter, allowedContentTypes: Self.allowedImportTypes, allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    importOPML(from: url)
+                }
+            case .failure(let error):
+                importMessage = "Import failed: \(error.localizedDescription)"
+            }
+        }
+        .alert("OPML Import", isPresented: Binding(get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(importMessage ?? "")
+        }
+        .task { restartMonitoring() }
+        .onChange(of: feeds.map(\.id)) { _, _ in
+            restartMonitoring()
+        }
+    }
+
+    // MARK: Sidebar
+
+    private var sidebar: some View {
+        List(selection: $selection) {
+            // App-identifying header
+            Section {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+
+                    Text("NewsFire")
+                        .font(.headline)
+                }
+            }
+
+            Section("Library") {
+                Label("All Articles", systemImage: "tray.full")
+                    .tag(SidebarSelection.all)
+                Label("Unread", systemImage: "envelope.badge")
+                    .tag(SidebarSelection.unread)
+                Label("Favorites", systemImage: "star")
+                    .tag(SidebarSelection.favorites)
+            }
+
+            Section("Groups") {
+                ForEach(folders) { folder in
+                    folderRow(folder)
+
+                    if !collapsedFolderIDs.contains(folder.id) {
+                        ForEach(folder.feeds) { feed in
+                            feedRow(feed)
+                                .padding(.leading, 18)   // ← the indent
+                        }
+                    }
+                }
+            }
+
+            if !unfiledFeeds.isEmpty {
+                Section("Unfiled") {
+                    ForEach(unfiledFeeds) { feed in
+                        feedRow(feed)
+                    }
+                }
+            }
+        }
+    }
+
+    private func folderRow(_ folder: Folder) -> some View {
+        Label {
+            HStack(spacing: 6) {
+                Button {
+                    toggleFolder(folder)
+                } label: {
+                    Image(systemName: collapsedFolderIDs.contains(folder.id) ? "chevron.right" : "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)   // fixed width keeps text aligned
+                }
+                .buttonStyle(.plain)
+
+                Text(folder.name)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                if folder.unreadCount > 0 {
+                    Text(folder.unreadCount, format: .number)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: collapsedFolderIDs.contains(folder.id) ? "folder" : "folder.fill")
+        }
+        .tag(SidebarSelection.folder(folder.id))
+        .dropDestination(for: String.self) { droppedStrings, _ in
+            let ids = droppedStrings.compactMap { UUID(uuidString: $0) }
+            moveFeeds(ids, to: folder)
+            return !ids.isEmpty
+        }
+        .contextMenu {
+            Button("Rename…") {
+                folderNameDraft = folder.name
+                renamingFolder  = folder
+            }
+            Divider()
+            Button("Delete Group", role: .destructive) {
+                deleteFolder(folder)
+            }
+        }
+    }
+
+    private func toggleFolder(_ folder: Folder) {
+        if collapsedFolderIDs.contains(folder.id) {
+            collapsedFolderIDs.remove(folder.id)
+        } else {
+            collapsedFolderIDs.insert(folder.id)
+        }
+    }
+
+    private func feedRow(_ feed: Feed) -> some View {
+        FeedRow(feed: feed)
+            .tag(SidebarSelection.feed(feed.id))
+            .draggable(feed.id.uuidString)          // ← String, not UUID
+            .contextMenu {
+                Group {
+                    Button("Settings…") { settingsFeed = feed }
+                    Button("Sync Now") {
+                        Task { await SyncManager.shared.sync(feed: feed, context: context) }
+                    }
+
+                    Menu("Move to Group") {
+                        Button("Unfiled") { moveFeeds([feed.id], to: nil) }
+                        Divider()
+                        ForEach(folders) { folder in
+                            Button(folder.name) {
+                                moveFeeds([feed.id], to: folder)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Unsubscribe", role: .destructive) {
+                    unsubscribe(feed)
+                }
+            }
+    }
+
+    private func unsubscribe(_ feed: Feed) {
+        SyncManager.shared.stopMonitoring(feedID: feed.id)
+
+        // Explicitly remove the feed's articles. The .cascade delete
+        // rule is unreliable here, so do it manually.
+        for article in feed.articles {
+            context.delete(article)
+        }
+
+        context.delete(feed)
+        try? context.save()
+
+        // Reset any UI state that pointed at the deleted feed.
+        switch selection {
+            case .feed(let id) where id == feed.id                                  : selection = .all
+            case .folder(let folderID) where folders.contains { $0.id == folderID } : selection = .all
+            default                                                                 : break
+        }
+        selectedArticle = nil
+    }
+
+    // Title for the middle (article list) column's header.
+    private var listTitle: String {
+        if case .folder(let id) = selection,
+           let folder = folders.first(where: { $0.id == id }) {
+               return folder.name
+           }
+        switch selection {
+            case .all          : return "Items"
+            case .unread       : return "Unread"
+            case .favorites    : return "Favorites"
+            case .feed(let id) : return feeds.first(where: { $0.id == id })?.title ?? "Feed"
+            case .folder       : return "Group"
+            case .none         : return "Items"
+        }
+    }
+    
+    // MARK: OPML import
+
+    private func countFeeds(in node: OPMLGroupNode) -> Int {
+        node.feeds.count + node.subgroups.reduce(0) { $0 + countFeeds(in: $1) }
+    }
+
+    private func importOPML(from url: URL) {
+        // Sandboxed apps must begin accessing the security-scoped
+        // resource before reading the picked file.
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+
+        guard let data = try? Data(contentsOf: url) else {
+            importMessage = "Could not read that file."
+            return
+        }
+
+        let parser = OPMLParser()
+        _ = parser.parse(data: data)
+
+        guard countFeeds(in: parser.root) > 0 else {
+            if let parseError = parser.parseError {
+                importMessage = "Not a valid OPML file: \(parseError.localizedDescription)"
+            } else {
+                importMessage = "No feeds were found in that file."
+            }
+            return
+        }
+
+        var added   = 0
+        var skipped = 0
+        var known   = Set(feeds.map { $0.feedURL.absoluteString })
+
+        func insert(node: OPMLGroupNode, into parentFolder: Folder?) {
+            for feed in node.feeds {
+                let key = feed.feedURL.absoluteString
+                guard !known.contains(key) else {
+                    skipped += 1
+                    continue
+                }
+                let newFeed = Feed(title: feed.title, feedURL: feed.feedURL, siteURL: feed.siteURL)
+                newFeed.folder = parentFolder
+                context.insert(newFeed)
+                known.insert(key)
+                added += 1
+            }
+            for subgroup in node.subgroups {
+                // Folders can't nest in this schema, so nested groups
+                // are flattened into sibling folders.
+                let target: Folder?
+                if let name = subgroup.name {
+                    let folder = Folder(name: name)
+                    context.insert(folder)
+                    target = folder
+                } else {
+                    target = parentFolder
+                }
+                insert(node: subgroup, into: target)
+            }
+        }
+
+        insert(node: parser.root, into: nil)
+
+        do {
+            try context.save()
+        } catch {
+            importMessage = "Import failed: \(error.localizedDescription)"
+            return
+        }
+
+        SyncManager.shared.publishSnapshot(context: context)
+
+        var summary = "Imported \(added) feed\(added == 1 ? "" : "s")."
+        if skipped > 0 {
+            summary += " Skipped \(skipped) duplicate\(skipped == 1 ? "" : "s")."
+        }
+        importMessage = summary
+    }
+    
+    private func exportOPML() {
+        let success = OPMLExport.exportToDisk(folders: folders, feeds: feeds)
+        if success {
+            importMessage = "Subscriptions exported."
+        }
+    }
+    
+    
+    // MARK: Detail
+
+    @ViewBuilder
+    private var detailPane: some View {
+        if let article = selectedArticle {
+            ArticleDetailView(article: article)
+        } else {
+            ContentUnavailableView("No Article Selected", systemImage: "text.rectangle.page", description: Text("Choose an article from the list."))
+        }
+    }
+
+    // MARK: Selection → filter
+
+    private var visibleFeedIDs: Set<UUID>? {
+        switch selection {
+            case .feed(let id)   : return Set([id])
+            case .folder(let id) : return Set(folders.first { $0.id == id }?.feeds.map(\.id) ?? [])
+            default              : return nil
+        }
+    }
+
+    // MARK: Folder operations
+
+    private func createFolder() {
+        let name = folderNameDraft.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        context.insert(Folder(name: name))
+        try? context.save()
+    }
+
+    private func renameFolder() {
+        guard let folder = renamingFolder else { return }
+        let name = folderNameDraft.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        folder.name = name
+        try? context.save()
+        renamingFolder = nil
+    }
+
+    private func deleteFolder(_ folder: Folder) {
+        // .nullify delete rule unfiles the feeds automatically.
+        context.delete(folder)
+        try? context.save()
+    }
+
+    private func moveFeeds(_ feedIDs: [UUID], to folder: Folder?) {
+        for id in feedIDs {
+            if let feed = feeds.first(where: { $0.id == id }) {
+                feed.folder = folder
+            }
+        }
+        try? context.save()
+    }
+
+    private func restartMonitoring() {
+        for feed in feeds {
+            SyncManager.shared.startMonitoring(feed: feed, context: context)
+        }
+    }
+}
+
+// MARK: - Feed row
+
+struct FeedRow: View {
+    let feed: Feed
+
+    var body: some View {
+        HStack {
+            Text(feed.title)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if feed.notificationsEnabled {
+                Image(systemName: "bell.badge")
+                    .foregroundStyle(.secondary)
+            }
+            if feed.unreadCount > 0 {
+                Text(feed.unreadCount, format: .number)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+

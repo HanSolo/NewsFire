@@ -10,23 +10,35 @@ import SwiftData
 
 @main
 struct NewsFireApp: App {
-    var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            Item.self,
-        ])
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+    let container: ModelContainer
 
+    init() {
         do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
+            container = try Storage.makeContainer()
+        } catch {            
+            container = Storage.makeFallbackContainer()
         }
-    }()
+
+        NotificationManager.shared.requestPermission()
+
+        let context = container.mainContext
+        Task { @MainActor in
+            SyncManager.shared.publishSnapshot(context: context)
+        }
+    }
+
 
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .frame(minWidth: 900, minHeight: 560)
         }
-        .modelContainer(sharedModelContainer)
+        .modelContainer(container)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Add Feed…") { }
+                    .keyboardShortcut("n", modifiers: .command)
+            }
+        }
     }
 }

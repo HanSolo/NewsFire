@@ -1,0 +1,98 @@
+//
+//  FeedSettingsView.swift
+//  NewsFire
+//
+//  Created by Gerrit Grunwald on 09.12.26.
+//
+
+import Foundation
+import SwiftUI
+import SwiftData
+
+struct FeedSettingsView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var feed: Feed
+
+    private let soundChoices: [(label: String, value: String?)] = [
+        ("Default", nil),
+        ("Silent", ""),
+        ("Glass", "Glass"),
+        ("Ping", "Ping"),
+        ("Hero", "Hero")
+    ]
+
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("Feed") {
+                    TextField("Title", text: $feed.title)
+                    LabeledContent("Feed URL", value: feed.feedURL.absoluteString)
+                        .textSelection(.enabled)
+                    if let site = feed.siteURL {
+                        LabeledContent("Website", value: site.absoluteString)
+                    }
+                }
+
+                Section("Notifications") {
+                    Toggle("Notify on new articles",
+                           isOn: $feed.notificationsEnabled)
+
+                    if feed.notificationsEnabled {
+                        Picker("Sound", selection: $feed.notificationSound) {
+                            ForEach(soundChoices, id: \.label) { choice in
+                                Text(choice.label).tag(choice.value)
+                            }
+                        }
+                    }
+                }
+
+                Section("Refresh") {
+                    Picker("Interval", selection: $feed.refreshInterval) {
+                        Text("5 minutes").tag(300.0)
+                        Text("15 minutes").tag(900.0)
+                        Text("30 minutes").tag(1800.0)
+                        Text("1 hour").tag(3600.0)
+                        Text("6 hours").tag(21600.0)
+                    }
+
+                    if let last = feed.lastSync {
+                        LabeledContent("Last synced", value: last.formatted(date: .omitted, time: .shortened))
+                    } else {
+                        LabeledContent("Last synced", value: "Never")
+                    }
+
+                    LabeledContent("Articles", value: "\(feed.articles.count)")
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button("Delete Feed", role: .destructive) {
+                    deleteFeed()
+                }
+                Spacer()
+                Button("Done") {
+                    try? context.save()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(minWidth: 460, minHeight: 420)
+    }
+
+    private func deleteFeed() {
+        SyncManager.shared.stopMonitoring(feedID: feed.id)
+        for article in feed.articles {
+            context.delete(article)
+        }
+        context.delete(feed)
+        try? context.save()
+        dismiss()
+    }
+}
