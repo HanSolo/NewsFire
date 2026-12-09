@@ -22,6 +22,10 @@ struct WidgetArticle: Codable, Identifiable, Hashable {
 }
 
 enum WidgetSnapshotStore {
+    /// Single source of truth for the widget kind. The widget declaration and
+    /// `WidgetCenter.reloadTimelines(ofKind:)` must use the same string.
+    static let widgetKind = "NewsFireWidget"
+
     private static var fileURL: URL? {
         Storage.appGroupContainer?
             .appendingPathComponent("widget_snapshot.json")

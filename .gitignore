@@ -13,6 +13,8 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 
+.DS_Store
+
 ## Playgrounds
 timeline.xctimeline
 playground.xcworkspace
@@ -41,6 +43,7 @@ playground.xcworkspace
 #
 # Add this line if you want to avoid checking in source code from the Xcode workspace
 # *.xcworkspace
+<<<<<<< HEAD
 
 # Carthage
 #
@@ -60,3 +63,5 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+=======
+>>>>>>> 81390f1 (Changes)

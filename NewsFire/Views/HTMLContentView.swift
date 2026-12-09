@@ -18,6 +18,8 @@ struct HTMLContentView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        // Feed content is untrusted: never run scripts from it.
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView       = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
 
@@ -49,6 +51,7 @@ struct HTMLContentView: NSViewRepresentable {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; media-src https: http:; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com">
         <style>
           :root { color-scheme: light dark; }
           html, body {
@@ -99,9 +102,13 @@ struct HTMLContentView: NSViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
 
             if navigationAction.navigationType == .linkActivated,
-               let url = navigationAction.request.url,
-               url.scheme == "http" || url.scheme == "https" {
-                NSWorkspace.shared.open(url)
+               let url = navigationAction.request.url {
+                // Never navigate the reader pane away from the article.
+                // Hand web and mail links to the system; ignore everything else.
+                if let scheme = url.scheme?.lowercased(),
+                   ["http", "https", "mailto"].contains(scheme) {
+                    NSWorkspace.shared.open(url)
+                }
                 decisionHandler(.cancel)
                 return
             }

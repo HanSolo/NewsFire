@@ -22,6 +22,7 @@ struct NewsFireApp: App {
         NotificationManager.shared.requestPermission()
 
         let context = container.mainContext
+        NotificationManager.shared.modelContext = context
         Task { @MainActor in
             SyncManager.shared.publishSnapshot(context: context)
         }
@@ -36,7 +37,9 @@ struct NewsFireApp: App {
         .modelContainer(container)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Add Feed…") { }
+                Button("Add Feed…") {
+                    NotificationCenter.default.post(name: .addFeedRequested, object: nil)
+                }
                     .keyboardShortcut("n", modifiers: .command)
             }
         }

@@ -45,16 +45,15 @@ struct OPMLExport {
             """
         ]
 
-        // Filed feeds, grouped
+        // Filed feeds: one category outline per group, feeds nested inside.
+        // (OPML 2.0 allows only <outline> elements in <body>.)
         let filed = feeds.filter { $0.folder != nil }
         for folder in folders {
-            lines.append("    <group>")
-            lines.append("      <outline text=\"\(escape(folder.name))\" title=\"\(escape(folder.name))\">")
+            lines.append("    <outline text=\"\(escape(folder.name))\" title=\"\(escape(folder.name))\">")
             for feed in filed where feed.folder?.id == folder.id {
-                lines.append(outline(for: feed, indent: "        "))
+                lines.append(outline(for: feed, indent: "      "))
             }
-            lines.append("      </outline>")
-            lines.append("    </group>")
+            lines.append("    </outline>")
         }
 
         // Unfiled feeds

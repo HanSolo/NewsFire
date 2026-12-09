@@ -82,7 +82,7 @@ struct AddFeedView: View {
                 context.insert(feed)
                 try context.save()
 
-                SyncManager.shared.startMonitoring(feed: feed, context: context)
+                // Monitoring is started by ContentView once the feed list changes.
                 await SyncManager.shared.sync(feed: feed, context: context)
                 SyncManager.shared.publishSnapshot(context: context)
 
@@ -213,7 +213,9 @@ struct AddFeedView: View {
     private func addDiscovered() {
         for feed in discoveredFeeds
         where selectedDiscovered.contains(feed.id) {
-            let newFeed = Feed(title: feed.title, feedURL: feed.feedURL)
+            // The advertised title is often generic ("RSS"); use the URL as a
+            // placeholder so the first sync replaces it with the real feed title.
+            let newFeed = Feed(title: feed.feedURL.absoluteString, feedURL: feed.feedURL)
             context.insert(newFeed)
         }
         try? context.save()

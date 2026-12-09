@@ -9,7 +9,7 @@ import Foundation
 
 // MARK: - Result types
 
-struct ParsedArticle {
+nonisolated struct ParsedArticle {
     let guid        : String
     let title       : String
     let link        : URL?
@@ -19,87 +19,180 @@ struct ParsedArticle {
     let author      : String?
 }
 
-struct ParsedFeed {
+nonisolated struct ParsedFeed {
     let title    : String
     let siteURL  : URL?
     let articles : [ParsedArticle]
 }
 
-enum FeedParseError: Error, LocalizedError {
+nonisolated enum FeedParseError: Error, LocalizedError {
     case invalidFeed
     case urlNotFound
     case accessDenied
+    case rateLimited
+    case serverError(Int)
     case xmlParseFailure(Error)
 
     var errorDescription: String? {
-            switch self {
-                case .invalidFeed                : return "This URL does not look like an RSS, Atom or JSON feed."
-                case .urlNotFound                : return "The server returned 404 — this feed URL doesn't exist."
-                case .accessDenied               : return "The server refused the request (403). It may block automated readers."
-                case .xmlParseFailure(let error) : return "Could not parse the feed XML: \(error.localizedDescription)"
-            }
+        switch self {
+            case .invalidFeed                : return "This URL does not look like an RSS, Atom or JSON feed."
+            case .urlNotFound                : return "The server returned 404 — this feed URL doesn't exist."
+            case .accessDenied               : return "The server refused the request (403). It may block automated readers."
+            case .rateLimited                : return "The server is rate limiting requests (429). Try again later."
+            case .serverError(let code)      : return "The server reported an error (\(code)). Try again later."
+            case .xmlParseFailure(let error) : return "Could not parse the feed XML: \(error.localizedDescription)"
         }
+    }
+}
+
+// MARK: - HTTP validators (ETag / Last-Modified)
+
+/// Remembers the validators of the last successful sync per feed URL so that
+/// later syncs can send a conditional GET and get a cheap `304 Not Modified`.
+nonisolated enum FeedValidators {
+    struct Entry {
+        var etag         : String?
+        var lastModified : String?
+    }
+
+    private static let defaultsKey = "feedValidators"
+    private static let lock        = NSLock()
+
+    static func load(for url: URL) -> Entry? {
+        lock.withLock {
+            guard let all   = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: [String: String]],
+                  let entry = all[url.absoluteString] else { return nil }
+            return Entry(etag: entry["etag"], lastModified: entry["lastModified"])
+        }
+    }
+
+    static func save(_ entry: Entry, for url: URL) {
+        lock.withLock {
+            var all = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: [String: String]]) ?? [:]
+            var dict: [String: String] = [:]
+            if let etag         = entry.etag         { dict["etag"]         = etag }
+            if let lastModified = entry.lastModified { dict["lastModified"] = lastModified }
+            all[url.absoluteString] = dict.isEmpty ? nil : dict
+            UserDefaults.standard.set(all, forKey: defaultsKey)
+        }
+    }
 }
 
 // MARK: - Service
 
-struct FeedService {
+nonisolated struct FeedService {
 
+    /// Fetches and parses a feed unconditionally. Used when adding a feed.
     static func fetch(url: URL) async throws -> ParsedFeed {
+        guard let feed = try await load(url: url, sendValidators: false, saveValidators: false) else {
+            throw FeedParseError.invalidFeed
+        }
+        return feed
+    }
+
+    /// Fetches a feed for a background/manual sync. Returns `nil` when the server
+    /// answered `304 Not Modified`.
+    static func fetchForSync(url: URL, conditional: Bool) async throws -> ParsedFeed? {
+        try await load(url: url, sendValidators: conditional, saveValidators: true)
+    }
+
+    // `@concurrent` keeps the regex repair and the XML/JSON parsing off the main actor.
+    @concurrent
+    private static func load(url: URL, sendValidators: Bool, saveValidators: Bool) async throws -> ParsedFeed? {
         var request = URLRequest(url: url)
         request.setValue("NewsFireApp/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/rss+xml, application/atom+xml, application/feed+json, application/json;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
+        request.cachePolicy     = .reloadIgnoringLocalCacheData
+
+        if sendValidators, let validators = FeedValidators.load(for: url) {
+            if let etag = validators.etag {
+                request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+            }
+            if let lastModified = validators.lastModified {
+                request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+            }
+        }
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
         let http = response as? HTTPURLResponse
         if let http {
             switch http.statusCode {
-                case 404 : throw FeedParseError.urlNotFound
-                case 403 : throw FeedParseError.accessDenied
-                default  :
+                case 304        : return nil
+                case 404, 410   : throw FeedParseError.urlNotFound
+                case 403        : throw FeedParseError.accessDenied
+                case 429        : throw FeedParseError.rateLimited
+                case 500...599  : throw FeedParseError.serverError(http.statusCode)
+                default         :
                     if !(200..<300).contains(http.statusCode) {
                         throw FeedParseError.invalidFeed
                     }
             }
         }
 
-        // --- Robustness passes ---
+        let parsed = try parse(data: data)
 
-        // 1. Strip a UTF-8 BOM if present.
+        if saveValidators, let http {
+            FeedValidators.save(FeedValidators.Entry(etag: http.value(forHTTPHeaderField: "ETag"), lastModified: http.value(forHTTPHeaderField: "Last-Modified")), for: url)
+        }
+        return parsed
+    }
+
+    // MARK: Parsing
+
+    private static func parse(data: Data) throws -> ParsedFeed {
+        // Strip a UTF-8 BOM if present.
         var payload = data
         if payload.starts(with: [0xEF, 0xBB, 0xBF]) {
             payload = payload.dropFirst(3)
         }
 
-        // 2. Tolerate bare ampersands that would break XMLParser.
-        if let raw = String(data: payload, encoding: .utf8) {
-            let repaired = raw.replacingOccurrences(of: "&(?!(amp|lt|gt|quot|apos|#\\d+|#x[0-9A-Fa-f]+);)", with: "&amp;", options: .regularExpression)
-            payload = Data(repaired.utf8)
-        }
-
-        // --- Try JSON Feed first ---
-        if let json = try? JSONDecoder.iso8601.decode(
-            JSONFeed.self, from: payload) {
+        // JSON Feed: only attempted when the document starts with "{", and the
+        // payload is never touched by the XML repair below.
+        let firstByte = payload.first { ![0x20, 0x09, 0x0A, 0x0D].contains($0) }
+        if firstByte == UInt8(ascii: "{") {
+            guard let json = try? JSONDecoder.feedDecoder.decode(JSONFeed.self, from: payload) else {
+                throw FeedParseError.invalidFeed
+            }
             return parseJSON(json)
         }
 
-        // --- Then XML ---
-        let parser = RSSXMLParser()
-        let succeeded = parser.parse(data: payload)
-        
-        guard succeeded || !parser.articles.isEmpty else {
-            if let parseError = parser.parseError {
+        // XML: parse the original bytes first. Only if that fails, retry once with
+        // bare ampersands escaped. Repairing up front would corrupt valid feeds,
+        // e.g. HTML entities such as &nbsp; inside CDATA sections.
+        var xml       = RSSXMLParser()
+        var succeeded = xml.parse(data: payload)
+
+        if !succeeded, xml.articles.isEmpty, let repaired = repairBareAmpersands(in: payload) {
+            let retry   = RSSXMLParser()
+            let retryOK = retry.parse(data: repaired)
+            if retryOK || !retry.articles.isEmpty {
+                xml       = retry
+                succeeded = retryOK
+            }
+        }
+
+        guard succeeded || !xml.articles.isEmpty else {
+            if let parseError = xml.parseError {
                 throw FeedParseError.xmlParseFailure(parseError)
             }
             throw FeedParseError.invalidFeed
         }
 
-        guard let title = parser.title else {
+        guard xml.isFeed, let title = xml.title else {
             throw FeedParseError.invalidFeed
         }
 
-        return ParsedFeed(title: title, siteURL: parser.siteURL, articles: parser.articles)
+        return ParsedFeed(title: title, siteURL: xml.siteURL, articles: xml.articles)
+    }
+
+    /// Escapes `&` that does not start a valid XML entity. Returns nil when the
+    /// payload is not UTF-8 (then the original bytes are all we can offer).
+    private static func repairBareAmpersands(in payload: Data) -> Data? {
+        guard let raw = String(data: payload, encoding: .utf8) else { return nil }
+        let repaired = raw.replacingOccurrences(of: "&(?!(amp|lt|gt|quot|apos|#\\d+|#x[0-9A-Fa-f]+);)", with: "&amp;", options: .regularExpression)
+        return Data(repaired.utf8)
     }
 
     // MARK: JSON Feed 1.1
@@ -114,13 +207,18 @@ struct FeedService {
 
 // MARK: - JSON Feed decoding
 
-struct JSONFeed: Decodable {
+nonisolated struct JSONFeed: Decodable {
     let title       : String
     let homepageUrl : String?
     let items       : [JSONFeedItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case title, items
+        case homepageUrl = "home_page_url"
+    }
 }
 
-struct JSONFeedItem: Decodable {
+nonisolated struct JSONFeedItem: Decodable {
     let id            : String
     let title         : String?
     let url           : String?
@@ -132,7 +230,7 @@ struct JSONFeedItem: Decodable {
     let authorName    : String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, url, summary, author
+        case id, title, url, summary, author, authors
         case datePublished = "date_published"
         case dateModified  = "date_modified"
         case contentText   = "content_text"
@@ -144,18 +242,20 @@ struct JSONFeedItem: Decodable {
         id            = try c.decode(String.self, forKey: .id)
         title         = try c.decodeIfPresent(String.self, forKey: .title)
         url           = try c.decodeIfPresent(String.self, forKey: .url)
-        datePublished = try c.decodeIfPresent(Date.self, forKey: .datePublished)
-        dateModified  = try c.decodeIfPresent(Date.self, forKey: .dateModified)
         summary       = try c.decodeIfPresent(String.self, forKey: .summary)
         contentText   = try c.decodeIfPresent(String.self, forKey: .contentText)
         contentHtml   = try c.decodeIfPresent(String.self, forKey: .contentHtml)
 
-        // `author` may be an object or an array.
-        if let single = try? c.decodeIfPresent(
-            JSONFeedAuthor.self, forKey: .author) {
+        // A malformed date must not make the whole feed unreadable.
+        datePublished = (try? c.decodeIfPresent(Date.self, forKey: .datePublished)) ?? nil
+        dateModified  = (try? c.decodeIfPresent(Date.self, forKey: .dateModified))  ?? nil
+
+        // JSON Feed 1.1 uses `authors` (array); 1.0 used `author` (object).
+        if let many = try? c.decodeIfPresent([JSONFeedAuthor].self, forKey: .authors) {
+            authorName = many.first?.name
+        } else if let single = try? c.decodeIfPresent(JSONFeedAuthor.self, forKey: .author) {
             authorName = single.name
-        } else if let many = try? c.decodeIfPresent(
-            [JSONFeedAuthor].self, forKey: .author) {
+        } else if let many = try? c.decodeIfPresent([JSONFeedAuthor].self, forKey: .author) {
             authorName = many.first?.name
         } else {
             authorName = nil
@@ -163,27 +263,38 @@ struct JSONFeedItem: Decodable {
     }
 }
 
-struct JSONFeedAuthor: Decodable {
+nonisolated struct JSONFeedAuthor: Decodable {
     let name: String?
 }
 
-extension JSONDecoder {
-    static var iso8601: JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
+nonisolated extension JSONDecoder {
+    /// Accepts ISO 8601 dates with and without fractional seconds.
+    static var feedDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let string = try decoder.singleValueContainer().decode(String.self)
+
+            let withFraction = ISO8601DateFormatter()
+            withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = withFraction.date(from: string) { return date }
+
+            if let date = ISO8601DateFormatter().date(from: string) { return date }
+
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unsupported date format: \(string)"))
+        }
+        return decoder
     }
 }
 
 // MARK: - XML parsing (RSS 2.0 + Atom)
 
-final class RSSXMLParser: NSObject, XMLParserDelegate {
+nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
 
     private(set) var title      : String?
     private(set) var siteURL    : URL?
     private(set) var articles   : [ParsedArticle] = []
     private(set) var isFeed     : Bool            = false
-    private(set) var parseError : (any Error)?   // ← the missing piece
+    private(set) var parseError : (any Error)?
 
     private var inChannel       : Bool            = false
     private var inItem          : Bool            = false
@@ -200,28 +311,33 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
     private var itemAuthor      : String?
 
     // Atom specifics
-    private var atomLinkRel     : String?
-    private var atomLinkHref    : String?
     private var atomEntryID     : String?
     private var inAuthorBlock   : Bool            = false
 
     private let dateFormatters: [DateFormatter] = {
-        let rfc822 = DateFormatter()
-        rfc822.locale     = Locale(identifier: "en_US_POSIX")
-        rfc822.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-
-        let rfc822NoZone = DateFormatter()
-        rfc822NoZone.locale     = Locale(identifier: "en_US_POSIX")
-        rfc822NoZone.dateFormat = "EEE, dd MMM yyyy HH:mm:ss"
-
-        let dayOnly = DateFormatter()
-        dayOnly.locale     = Locale(identifier: "en_US_POSIX")
-        dayOnly.dateFormat = "yyyy-MM-dd"
-
-        return [rfc822, rfc822NoZone, dayOnly]
+        func make(_ format: String) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.locale     = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            return formatter
+        }
+        return [
+            make("EEE, dd MMM yyyy HH:mm:ss Z"),
+            make("EEE, dd MMM yyyy HH:mm:ss zzz"),
+            make("EEE, dd MMM yyyy HH:mm Z"),
+            make("EEE, dd MMM yyyy HH:mm:ss"),
+            make("dd MMM yyyy HH:mm:ss Z"),
+            make("yyyy-MM-dd HH:mm:ss Z"),
+            make("yyyy-MM-dd"),
+        ]
     }()
 
     private let iso8601 = ISO8601DateFormatter()
+    private let iso8601Fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     func parse(data: Data) -> Bool {
         let parser = XMLParser(data: data)
@@ -261,12 +377,10 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
         case "item", "entry":
             inItem     = true
             resetItem()
-            if name == "entry" {
-                atomLinkRel  = attributes["rel"]
-                atomLinkHref = attributes["href"]
-            }
         case "author", "creator":
             inAuthorBlock = true
+        case "link":
+            handleAtomLink(element: element, attributes: attributes)
         default:
             break
         }
@@ -281,9 +395,9 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
         let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if inItem {
-            handleItemEnd(name: name, text: text)
+            handleItemEnd(element: element, name: name, text: text)
         } else if inChannel || !sawChannel {
-            handleChannelEnd(name: name, text: text)
+            handleChannelEnd(element: element, name: name, text: text)
         }
 
         if name == "author" || name == "creator" {
@@ -306,38 +420,61 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
 
     // MARK: Handlers
 
-    private func handleChannelEnd(name: String, text: String) {
+    /// Atom carries links as attributes of a self-closing `<link rel href/>` element.
+    private func handleAtomLink(element: String, attributes: [String: String]) {
+        guard element == "link",
+              let href = attributes["href"], !href.isEmpty,
+              (attributes["rel"]?.lowercased() ?? "alternate") == "alternate",
+              let url = URL(string: href) else { return }
+
+        if inItem {
+            if itemLink == nil { itemLink = url }
+        } else if siteURL == nil {
+            siteURL = url
+        }
+    }
+
+    private func handleChannelEnd(element: String, name: String, text: String) {
+        // Ignore namespaced look-alikes such as itunes:title or media:title.
+        guard !element.contains(":") else { return }
+
         switch name {
-            case "title" : if title == nil { title = text }
-            case "link"  : if siteURL == nil, let url = URL(string: text) { siteURL = url }
+            case "title" : if title == nil, !text.isEmpty { title = text }
+            case "link"  : if siteURL == nil, let url = URL(string: text), !text.isEmpty { siteURL = url }
             default      : break
         }
     }
 
-    private func handleItemEnd(name: String, text: String) {
+    private func handleItemEnd(element: String, name: String, text: String) {
+        // Only the item's own fields are wanted. Namespaced look-alikes
+        // (media:title, media:content, media:description …) must not override
+        // or block the real ones. The exceptions are dc:date, dc:creator and
+        // content:encoded, which are handled by name below.
+        let prefixed = element.contains(":")
+
         switch name {
         case "title":
-            itemTitle = text
+            if !prefixed, itemTitle == nil { itemTitle = text }
         case "link":
-            if let href = atomLinkHref, atomLinkRel == "alternate",
-               let url = URL(string: href) {
-                itemLink = url
-            } else if itemLink == nil, let url = URL(string: text) {
+            if !prefixed, itemLink == nil, !text.isEmpty, let url = URL(string: text) {
                 itemLink = url
             }
         case "guid", "id":
-            if itemGUID == nil { itemGUID = text }
+            guard !prefixed else { break }
+            if itemGUID == nil, !text.isEmpty { itemGUID = text }
             if name == "id" { atomEntryID = text }
         case "pubDate", "published", "updated", "modified", "date":
             if itemDate == nil { itemDate = parseDate(text) }
         case "description", "summary":
-            if itemSummary == nil { itemSummary = text }
-        case "content", "encoded":
-            if itemContent == nil { itemContent = text }
+            if !prefixed, itemSummary == nil, !text.isEmpty { itemSummary = text }
+        case "content":
+            if !prefixed, itemContent == nil, !text.isEmpty { itemContent = text }
+        case "encoded":
+            if itemContent == nil, !text.isEmpty { itemContent = text }
         case "creator":
-            if itemAuthor == nil { itemAuthor = text }
+            if itemAuthor == nil, !text.isEmpty { itemAuthor = text }
         case "name":
-            if inAuthorBlock, itemAuthor == nil { itemAuthor = text }
+            if inAuthorBlock, itemAuthor == nil, !text.isEmpty { itemAuthor = text }
         default:
             break
         }
@@ -347,7 +484,6 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
         itemGUID    = nil; itemTitle    = nil; itemLink    = nil
         itemDate    = nil; itemSummary  = nil; itemContent = nil
         itemAuthor  = nil; atomEntryID  = nil
-        atomLinkRel = nil; atomLinkHref = nil
     }
 
     private func flushItem() {
@@ -362,10 +498,10 @@ final class RSSXMLParser: NSObject, XMLParserDelegate {
     private func parseDate(_ string: String) -> Date? {
         guard !string.isEmpty else { return nil }
         if let d = iso8601.date(from: string) { return d }
+        if let d = iso8601Fractional.date(from: string) { return d }
         for formatter in dateFormatters {
             if let d = formatter.date(from: string) { return d }
         }
         return nil
     }
 }
-

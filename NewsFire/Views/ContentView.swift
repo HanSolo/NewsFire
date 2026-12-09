@@ -33,7 +33,8 @@ struct ContentView: View {
     @State private var showingOPMLImporter : Bool              = false
     @State private var importMessage       : String?
     @State private var collapsedFolderIDs  : Set<UUID>         = []
-    
+    @State private var searchText          : String            = ""
+
     private static let allowedImportTypes  : [UTType]          = {
         var types: [UTType] = [.xml, .text]
         if let opml = UTType(filenameExtension: "opml") {
@@ -51,7 +52,7 @@ struct ContentView: View {
         NavigationSplitView {
             sidebar
         } content: {
-            ArticleListView(selectedArticle: $selectedArticle, selection: selection, feedIDs: visibleFeedIDs,
+            ArticleListView(selectedArticle: $selectedArticle, selection: selection, feedIDs: visibleFeedIDs, searchText: searchText,
                                         onNewFolder: {
                                             folderNameDraft = ""
                                             showingNewFolder = true
@@ -99,10 +100,36 @@ struct ContentView: View {
         } message: {
             Text(importMessage ?? "")
         }
+        .searchable(text: $searchText, prompt: "Search articles")
         .task { restartMonitoring() }
         .onChange(of: feeds.map(\.id)) { _, _ in
             restartMonitoring()
         }
+        // Opening an article marks it as read, whether it was picked with the
+        // mouse, the keyboard or from a notification.
+        .onChange(of: selectedArticle) { _, article in
+            guard let article, !article.isRead else { return }
+            article.isRead = true
+            try? context.save()
+            SyncManager.shared.publishSnapshot(context: context)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openArticleRequested)) { note in
+            openArticle(from: note)
+        }
+    }
+
+    /// Selects the article a clicked notification refers to.
+    private func openArticle(from note: Notification) {
+        guard let idString = note.userInfo?["articleID"] as? String,
+              let id       = UUID(uuidString: idString) else { return }
+
+        var descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+
+        guard let article = try? context.fetch(descriptor).first else { return }
+        searchText      = ""
+        selection       = .all
+        selectedArticle = article
     }
 
     // MARK: Sidebar
@@ -307,6 +334,12 @@ struct ContentView: View {
         var skipped = 0
         var known   = Set(feeds.map { $0.feedURL.absoluteString })
 
+        // Reuse groups that already exist (by name) instead of creating duplicates.
+        var foldersByName: [String: Folder] = [:]
+        for folder in folders where foldersByName[folder.name] == nil {
+            foldersByName[folder.name] = folder
+        }
+
         func insert(node: OPMLGroupNode, into parentFolder: Folder?) {
             for feed in node.feeds {
                 let key = feed.feedURL.absoluteString
@@ -325,9 +358,14 @@ struct ContentView: View {
                 // are flattened into sibling folders.
                 let target: Folder?
                 if let name = subgroup.name {
-                    let folder = Folder(name: name)
-                    context.insert(folder)
-                    target = folder
+                    if let existing = foldersByName[name] {
+                        target = existing
+                    } else {
+                        let folder = Folder(name: name)
+                        context.insert(folder)
+                        foldersByName[name] = folder
+                        target = folder
+                    }
                 } else {
                     target = parentFolder
                 }
@@ -415,10 +453,10 @@ struct ContentView: View {
         try? context.save()
     }
 
+    /// Starts monitoring for new feeds and stops it for removed ones.
+    /// Feeds that are already monitored are not touched (no refetch).
     private func restartMonitoring() {
-        for feed in feeds {
-            SyncManager.shared.startMonitoring(feed: feed, context: context)
-        }
+        SyncManager.shared.reconcile(feeds: feeds, context: context)
     }
 }
 

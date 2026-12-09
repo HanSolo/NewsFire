@@ -20,7 +20,8 @@ struct ArticleListView: View {
     
     let selection : SidebarSelection?
     let feedIDs   : Set<UUID>?
-    
+    var searchText: String = ""
+
 
     /// Actions owned by ContentView (folder creation / OPML import).
     var onNewFolder  : () -> Void = {}
@@ -54,6 +55,15 @@ struct ArticleListView: View {
             case .unread    : list = list.filter { !$0.isRead }
             case .favorites : list = list.filter { $0.isFavorite }
             default         : break
+        }
+
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            list = list.filter { article in
+                article.title.localizedStandardContains(query)
+                    || (article.summary ?? "").localizedStandardContains(query)
+                    || (article.author ?? "").localizedStandardContains(query)
+            }
         }
 
         return list
@@ -156,6 +166,9 @@ struct ArticleListView: View {
         .sheet(isPresented: $showingAddFeed) {
             AddFeedView()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .addFeedRequested)) { _ in
+            showingAddFeed = true
+        }
     }
 
     private func markAllRead() {
@@ -170,7 +183,6 @@ struct ArticleListView: View {
 // MARK: - Article row
 
 struct ArticleRow: View {
-    @Environment(\.modelContext) private var context
     @AppStorage("rowDisplay")    private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
     let article: Article
 
@@ -228,18 +240,12 @@ struct ArticleRow: View {
         }
         .padding(.vertical, rowDisplay == .compact ? 2 : 4)
         .contentShape(Rectangle())
-        .onTapGesture {
-            article.isRead = true
-            try? context.save()
-            SyncManager.shared.publishSnapshot(context: context)
-        }
     }
 
     private func plainPreview(_ article: Article) -> String? {
         let source = article.summary ?? article.contentHTML ?? ""
         guard !source.isEmpty else { return nil }
-        return source.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                     .trimmingCharacters(in: .whitespacesAndNewlines)
+        return HTMLText.plain(source, limit: 240)
     }
 }
 

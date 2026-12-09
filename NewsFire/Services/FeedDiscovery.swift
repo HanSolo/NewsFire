@@ -76,6 +76,9 @@ enum FeedDiscovery {
             throw FeedDiscoveryError.fetchFailed(URLError(.badServerResponse))
         }
 
+        // Relative hrefs ("/index.xml") resolve against the final URL after redirects.
+        let baseURL = http.url ?? siteURL
+
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw FeedDiscoveryError.fetchFailed(URLError(.cannotDecodeContentData))
         }
@@ -93,8 +96,8 @@ enum FeedDiscovery {
             let rel  = attrs["rel"]?.lowercased() ?? ""
             let type = attrs["type"]?.lowercased() ?? ""
             guard rel.contains("alternate"),
-                  let href = attrs["href"] ?? attrs["title"],
-                  let url = URL(string: href) else { continue }
+                  let href = attrs["href"],
+                  let url = URL(string: href, relativeTo: baseURL)?.absoluteURL else { continue }
 
             let feedType: String
             if type.contains("rss") { feedType = "rss" }

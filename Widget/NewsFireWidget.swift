@@ -15,7 +15,7 @@ struct HeadlineEntry: TimelineEntry {
 }
 
 struct NewsFireWidget: Widget {
-    let kind: String = "NewsFireWidget"
+    let kind: String = WidgetSnapshotStore.widgetKind
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: HeadlineProvider()) { entry in
