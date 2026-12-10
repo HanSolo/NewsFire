@@ -65,6 +65,7 @@ struct ContentView: View {
                                             exportOPML()
                                         })
             .navigationTitle(listTitle)
+            .navigationSplitViewColumnWidth(min: 340, ideal: 420, max: 560)
         } detail: {
             detailPane
         }
@@ -149,28 +150,46 @@ struct ContentView: View {
 
     // MARK: Sidebar
 
+    private var totalUnread: Int {
+        feeds.reduce(0) { $0 + $1.unreadCount }
+    }
+
     private var sidebar: some View {
         List(selection: $selection) {
-            // App-identifying header
-            Section {
-                HStack(spacing: 8) {
-                    Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
-                        .resizable()
-                        .frame(width: 24, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-
-                    Text("NewsFire")
-                        .font(.headline)
-                }
+            HStack(spacing: 10) {
+                AppIconTile(size: 30)
+                Text("NewsFire")
+                    .font(.title3.weight(.bold))
             }
+            .padding(.vertical, 4)
+            .selectionDisabled()
+            .listRowSeparator(.hidden)
 
-            Section("Library") {
-                Label("All Articles", systemImage: "tray.full")
-                    .tag(SidebarSelection.all)
-                Label("Unread", systemImage: "envelope.badge")
-                    .tag(SidebarSelection.unread)
-                Label("Favorites", systemImage: "star")
-                    .tag(SidebarSelection.favorites)
+            Section {
+                Label {
+                    Text("All Articles")
+                } icon: {
+                    Image(systemName: "tray.full.fill").foregroundStyle(.blue)
+                }
+                .tag(SidebarSelection.all)
+
+                Label {
+                    HStack {
+                        Text("Unread")
+                        Spacer(minLength: 8)
+                        CountBadge(count: totalUnread)
+                    }
+                } icon: {
+                    Image(systemName: "circle.inset.filled").foregroundStyle(.orange)
+                }
+                .tag(SidebarSelection.unread)
+
+                Label {
+                    Text("Favorites")
+                } icon: {
+                    Image(systemName: "star.fill").foregroundStyle(.yellow)
+                }
+                .tag(SidebarSelection.favorites)
             }
 
             Section("Groups") {
@@ -187,13 +206,15 @@ struct ContentView: View {
             }
 
             if !unfiledFeeds.isEmpty {
-                Section("Unfiled") {
+                Section("Feeds") {
                     ForEach(unfiledFeeds) { feed in
                         feedRow(feed)
                     }
                 }
             }
         }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 190, ideal: 240, max: 320)
     }
 
     private func folderRow(_ folder: Folder) -> some View {
@@ -214,14 +235,12 @@ struct ContentView: View {
 
                 Spacer(minLength: 8)
 
-                if folder.unreadCount > 0 {
-                    Text(folder.unreadCount, format: .number)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                CountBadge(count: folder.unreadCount)
             }
         } icon: {
             Image(systemName: collapsedFolderIDs.contains(folder.id) ? "folder" : "folder.fill")
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.tint)
         }
         .tag(SidebarSelection.folder(folder.id))
         .dropDestination(for: String.self) { droppedStrings, _ in
@@ -427,7 +446,15 @@ struct ContentView: View {
         if let article = selectedArticle {
             ArticleDetailView(article: article)
         } else {
-            ContentUnavailableView("No Article Selected", systemImage: "text.rectangle.page", description: Text("Choose an article from the list."))
+            VStack(spacing: 14) {
+                AppIconTile(size: 96)
+                    .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                Text("No Article Selected")
+                    .font(.title3.weight(.semibold))
+                Text("Choose an article from the list.")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -487,21 +514,17 @@ struct FeedRow: View {
     let feed: Feed
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
+            FeedIcon(feed: feed, size: 18)
             Text(feed.title)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if feed.notificationsEnabled {
-                Image(systemName: "bell.badge")
-                    .foregroundStyle(.secondary)
+                Image(systemName: "bell.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
-            if feed.unreadCount > 0 {
-                Text(feed.unreadCount, format: .number)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+            CountBadge(count: feed.unreadCount)
         }
     }
 }
-
-

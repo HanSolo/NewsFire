@@ -16,11 +16,13 @@ struct DigestView: View {
     @Query(sort: \Folder.name) private var folders : [Folder]
     @Query(sort: \Feed.title)  private var feeds   : [Feed]
 
-    @AppStorage("aiSummariesEnabled") private var aiEnabled : Bool = false
     @AppStorage("digestPeriod")       private var periodRaw : String = DigestPeriod.day.rawValue
 
     @State private var scope : DigestScope
     @State private var model = DigestModel()
+
+    /// Bumped whenever a setting changes, so the engine is looked up again while this window is open.
+    @State private var settingsRevision = 0
 
     init(scope: DigestScope) {
         _scope = State(initialValue: scope)
@@ -30,7 +32,11 @@ struct DigestView: View {
         DigestPeriod(rawValue: periodRaw) ?? .day
     }
 
-    private var aiReady: Bool { aiEnabled && AIStatus.isAvailable }
+    /// The engine that will write the briefing, or nil if none is set up (quick digest).
+    private var engine: DigestEngineChoice? {
+        _ = settingsRevision
+        return DigestSettings.engine()
+    }
 
     private var scopeName: String {
         switch scope {
@@ -50,7 +56,7 @@ struct DigestView: View {
     }
 
     /// Reload whenever one of these changes.
-    private var reloadKey: String { "\(scope)|\(periodRaw)|\(aiReady)" }
+    private var reloadKey: String { "\(scope)|\(periodRaw)|\(engine.map { "\($0)" } ?? "none")" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -81,6 +87,9 @@ struct DigestView: View {
         }
         .frame(minWidth: 480, minHeight: 420)
         .navigationTitle("Digest")
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            settingsRevision += 1
+        }
         .task(id: reloadKey) {
             await reload(force: false)
         }
@@ -150,7 +159,7 @@ struct DigestView: View {
                     Text(summary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Label("Summarized on this Mac with Apple Intelligence", systemImage: "apple.intelligence")
+                    Label(result.engine?.footnote ?? "Summarized with AI", systemImage: result.engine?.symbol ?? "sparkles")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -158,7 +167,7 @@ struct DigestView: View {
                 Label("Quick digest", systemImage: "list.bullet.rectangle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if !aiEnabled {
+                if engine == nil {
                     Text(aiHint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -183,10 +192,8 @@ struct DigestView: View {
     }
 
     private var aiHint: String {
-        switch AIStatus.state {
-            case .available           : return "Turn on summaries in Settings ▸ General to get a written briefing."
-            case .unavailable(let why): return why
-        }
+        _ = settingsRevision
+        return DigestSettings.hint()
     }
 
     private func sources(_ result: DigestResult) -> some View {
@@ -222,7 +229,7 @@ struct DigestView: View {
     // MARK: Actions
 
     private func reload(force: Bool) async {
-        await model.load(scope: scope, period: period, scopeName: scopeName, useAI: aiReady, context: context, force: force)
+        await model.load(scope: scope, period: period, scopeName: scopeName, engine: engine, context: context, force: force)
     }
 
     private func open(_ item: DigestItem) {

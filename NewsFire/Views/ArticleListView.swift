@@ -11,6 +11,7 @@ import SwiftData
 
 struct ArticleListView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.openWindow)   private var openWindow
     
     @Binding var selectedArticle: Article?
     
@@ -70,38 +71,61 @@ struct ArticleListView: View {
         return list
     }
 
+    private struct DaySection {
+        let day   : Date?
+        var items : [Article]
+
+        var title: String {
+            guard let day else { return "Undated" }
+            let calendar = Calendar.current
+            if calendar.isDateInToday(day)     { return "Today" }
+            if calendar.isDateInYesterday(day) { return "Yesterday" }
+            return day.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        }
+    }
+
+    /// Articles are already sorted newest first; group them by day.
+    private func daySections(of list: [Article]) -> [DaySection] {
+        let calendar = Calendar.current
+        var result: [DaySection] = []
+        for article in list {
+            let day = article.published.map { calendar.startOfDay(for: $0) }
+            if let last = result.last, last.day == day {
+                result[result.count - 1].items.append(article)
+            } else {
+                result.append(DaySection(day: day, items: [article]))
+            }
+        }
+        return result
+    }
+
+    /// The digest window opens for whatever is selected in the sidebar.
+    private var digestScope: DigestScope {
+        switch selection {
+            case .feed(let id)   : return .feed(id)
+            case .folder(let id) : return .folder(id)
+            default              : return .all
+        }
+    }
+
     var body: some View {
+        let sections = daySections(of: articles)
+
         List(selection: $selectedArticle) {
-            Section {
-                ForEach(articles) { article in
-                    ArticleRow(article: article)
-                        .tag(article)
-                        .contextMenu {
-                            Button(article.isRead ? "Mark as Unread" : "Mark as Read") {
-                                article.isRead.toggle()
-                                try? context.save()
-                                SyncManager.shared.publishSnapshot(context: context)
-                            }
-                            Button(article.isFavorite ? "Remove from Favorites" : "Add to Favorites") {
-                                article.isFavorite.toggle()
-                                try? context.save()
-                            }
-                            Divider()
-                            if let link = article.link {
-                                Button("Open in Browser") {
-                                    NSWorkspace.shared.open(link)
-                                }
-                            }
-                            if let feed = article.feed {
-                                Button("Copy Feed Link") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(feed.feedURL.absoluteString, forType: .string)
-                                }
-                            }
-                        }
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                Section {
+                    ForEach(section.items) { article in
+                        row(article)
+                    }
+                } header: {
+                    Text(section.title)
+                        .font(.subheadline.weight(.semibold))
+                        .textCase(nil)
                 }
             }
         }
+        .listStyle(.inset)
+        .scrollContentBackground(.hidden)
         .overlay {
             if articles.isEmpty {
                 ContentUnavailableView("No Articles",systemImage: "tray",description: Text("Add a feed from the sidebar to get started."))
@@ -109,6 +133,13 @@ struct ArticleListView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    openWindow(id: "digest", value: digestScope)
+                } label: {
+                    Image(systemName: "sparkles")
+                }
+                .help("Summarize what's new…")
+
                 SettingsLink {
                     Image(systemName: "gearshape")
                 }
@@ -187,6 +218,35 @@ struct ArticleListView: View {
         }
     }
 
+    private func row(_ article: Article) -> some View {
+        ArticleRow(article: article)
+            .tag(article)
+            .listRowSeparator(.hidden)
+            .contextMenu {
+                Button(article.isRead ? "Mark as Unread" : "Mark as Read") {
+                    article.isRead.toggle()
+                    try? context.save()
+                    SyncManager.shared.publishSnapshot(context: context)
+                }
+                Button(article.isFavorite ? "Remove from Favorites" : "Add to Favorites") {
+                    article.isFavorite.toggle()
+                    try? context.save()
+                }
+                Divider()
+                if let link = article.link {
+                    Button("Open in Browser") {
+                        NSWorkspace.shared.open(link)
+                    }
+                }
+                if let feed = article.feed {
+                    Button("Copy Feed Link") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(feed.feedURL.absoluteString, forType: .string)
+                    }
+                }
+            }
+    }
+
     private func markAllRead() {
         for article in articles where !article.isRead {
             article.isRead = true
@@ -199,31 +259,47 @@ struct ArticleListView: View {
 // MARK: - Article row
 
 struct ArticleRow: View {
-    @AppStorage("rowDisplay")    private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
+    @AppStorage("rowDisplay") private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
     let article: Article
+
+    @State private var thumbnail: URL?
 
     private var rowDisplay: RowDisplay {
         RowDisplay(rawValue: rowDisplayRaw) ?? .detailed
     }
 
-    
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if !article.isRead {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 8, height: 8)
-                    .padding(.top, 6)
-            } else {
-                Color.clear.frame(width: 8, height: 8)
-            }
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    if !article.isRead {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 7, height: 7)
+                    }
+                    if let feed = article.feed {
+                        FeedIcon(feed: feed, size: 14)
+                        Text(feed.title)
+                            .lineLimit(1)
+                    }
+                    if let published = article.published {
+                        Text("·")
+                        Text(published, format: Date.RelativeFormatStyle(presentation: .named))
+                            .lineLimit(1)
+                    }
+                    if article.isFavorite {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 4) {
                 Text(article.title)
                     .font(.headline)
-                    .fontWeight(article.isRead ? .regular : .semibold)
+                    .fontWeight(article.isRead ? .medium : .semibold)
                     .foregroundStyle(article.isRead ? .secondary : .primary)
-                    .lineLimit(2)
+                    .lineLimit(3)
 
                 if rowDisplay == .detailed,
                    let summary = plainPreview(article), !summary.isEmpty {
@@ -232,30 +308,20 @@ struct ArticleRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
-
-                HStack(spacing: 4) {
-                    if let published = article.published {
-                        Text(published,
-                             format: Date.RelativeFormatStyle(
-                                 presentation: .named))
-                    }
-                    if let author = article.author, !author.isEmpty {
-                        Text("·")
-                        Text(author)
-                    }
-                    if article.isFavorite {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.tertiary)
             }
 
             Spacer(minLength: 0)
+
+            if rowDisplay == .detailed, let thumbnail {
+                RemoteImage(url: thumbnail, width: 92, height: 68)
+            }
         }
-        .padding(.vertical, rowDisplay == .compact ? 2 : 4)
+        .padding(.vertical, rowDisplay == .compact ? 3 : 6)
         .contentShape(Rectangle())
+        .task(id: article.id) {
+            thumbnail = ArticleImage.firstURL(in: article.contentHTML ?? article.summary,
+                                              base: article.link ?? article.feed?.siteURL)
+        }
     }
 
     private func plainPreview(_ article: Article) -> String? {
@@ -264,4 +330,3 @@ struct ArticleRow: View {
         return HTMLText.plain(source, limit: 240)
     }
 }
-

@@ -22,21 +22,15 @@ struct ArticleDetailView: View {
     @State private var isSavedOffline: Bool    = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, 28)
-                .padding(.top, 24)
-                .padding(.bottom, 12)
-
-            Divider()
-
+        ZStack(alignment: .bottom) {
             content
-
-            Divider()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             footer
-                .padding(.horizontal, 28)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.bottom, 16)
         }
         .frame(minWidth: 420, minHeight: 300)
         // Runs again for every newly selected article.
@@ -45,61 +39,61 @@ struct ArticleDetailView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(article.title)
-                .font(.largeTitle.bold())
-                .fixedSize(horizontal: false, vertical: true)
+    // MARK: Page
 
-            HStack(spacing: 8) {
-                if let author = article.author, !author.isEmpty {
-                    Text(author)
-                }
-                if let published = article.published {
-                    Text(published,
-                         format: Date.FormatStyle(date: .abbreviated, time: .omitted))
-                    Text(published,
-                         format: Date.FormatStyle(time: .shortened))
-                }
-                if let feedTitle = article.feed?.title {
-                    Text(feedTitle)
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+    /// Title and byline are part of the page, so they scroll with the article.
+    private func page(_ body: String) -> String {
+        var meta: [String] = []
+        if let author = article.author, !author.isEmpty { meta.append(Self.escape(author)) }
+        if let published = article.published {
+            meta.append(Self.escape(published.formatted(date: .long, time: .shortened)))
         }
+        let source = Self.escape(article.feed?.title ?? "")
+
+        return """
+        <header class="nf-head">
+          <div class="nf-source">\(source)</div>
+          <h1>\(Self.escape(article.title))</h1>
+          <div class="nf-meta">\(meta.joined(separator: " · "))</div>
+        </header>
+        \(body)
+        """
+    }
+
+    private static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     @ViewBuilder
     private var content: some View {
         if showingReader {
             if let html = readerHTML {
-                HTMLContentView(html: html, baseURL: article.link)
+                HTMLContentView(html: page(html), baseURL: article.link)
             } else {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Loading full article…")
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else if let html = article.contentHTML, !html.isEmpty {
-            HTMLContentView(html: html, baseURL: article.feed?.siteURL)
+            HTMLContentView(html: page(html), baseURL: article.feed?.siteURL)
         } else if let summary = article.summary, !summary.isEmpty {
             // Many feeds only publish a summary — render it as HTML too,
             // since it's frequently markup rather than plain text.
-            HTMLContentView(html: summary, baseURL: article.feed?.siteURL)
-                .frame(minHeight: 80)
+            HTMLContentView(html: page(summary), baseURL: article.feed?.siteURL)
         } else {
-            Text("This feed did not include article content.")
-                .foregroundStyle(.secondary)
-                .padding(28)
+            HTMLContentView(html: page("<p class=\"nf-empty\">This feed did not include article content.</p>"),
+                            baseURL: article.feed?.siteURL)
         }
     }
 
     @ViewBuilder
     private var footer: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             if article.link != nil {
                 Button {
                     toggleReader()
@@ -107,15 +101,15 @@ struct ArticleDetailView: View {
                     Label(showingReader ? "Feed View" : "Reader View",
                           systemImage: showingReader ? "list.bullet.rectangle" : "doc.plaintext")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderless)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .help(showingReader ? "Show the content from the feed" : "Load the full article and show it without clutter")
 
                 if let link = article.link {
                     Link(destination: link) {
-                        Label("Open Original Article", systemImage: "safari")
+                        Label("Open Original", systemImage: "safari")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                 }
             }
 
@@ -129,10 +123,8 @@ struct ArticleDetailView: View {
                 Label(readerError, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
-
-            Spacer()
         }
     }
 

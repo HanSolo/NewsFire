@@ -16,6 +16,9 @@ struct HTMLContentView: NSViewRepresentable {
     /// Used as the base URL so relative image/link URLs resolve.
     var baseURL: URL? = nil
 
+    @AppStorage("readerFont")     private var readerFont     : String = "serif"
+    @AppStorage("readerFontSize") private var readerFontSize : Double = 17
+
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // Feed content is untrusted: never run scripts from it.
@@ -33,9 +36,10 @@ struct HTMLContentView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {
         // Only reload when the content actually changed — otherwise
         // every SwiftUI redraw would reload the page and flicker images.
-        guard context.coordinator.lastHTML != html else { return }
-        context.coordinator.lastHTML = html
-        nsView.loadHTMLString(Self.wrap(html: html), baseURL: baseURL)
+        let page = wrap(html: html)
+        guard context.coordinator.lastHTML != page else { return }
+        context.coordinator.lastHTML = page
+        nsView.loadHTMLString(page, baseURL: baseURL)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -44,8 +48,13 @@ struct HTMLContentView: NSViewRepresentable {
 
     // MARK: - HTML wrapper
 
-    private static func wrap(html: String) -> String {
-        """
+    private func wrap(html: String) -> String {
+        let bodyFont = readerFont == "sans"
+            ? "-apple-system, BlinkMacSystemFont, sans-serif"
+            : "ui-serif, 'New York', Georgia, serif"
+        let size = min(max(readerFontSize, 13), 26)
+
+        return """
         <!DOCTYPE html>
         <html>
         <head>
@@ -56,38 +65,63 @@ struct HTMLContentView: NSViewRepresentable {
           :root { color-scheme: light dark; }
           html, body {
             margin: 0;
-            padding: 12px 16px;
+            padding: 0;
             background: transparent;
-            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-            font-size: 15px;
-            line-height: 1.55;
+            font-family: \(bodyFont);
+            font-size: \(size)px;
+            line-height: 1.6;
             word-wrap: break-word;
             overflow-wrap: break-word;
           }
+          .nf-page {
+            max-width: 700px;
+            margin: 0 auto;
+            padding: 36px 28px 120px;
+          }
+          .nf-head { margin-bottom: 28px; }
+          .nf-source {
+            font: 600 12px -apple-system, sans-serif;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #0a84ff;
+            color: -apple-system-control-accent;
+            margin-bottom: 10px;
+          }
+          .nf-head h1 {
+            font: 700 32px/1.15 -apple-system, BlinkMacSystemFont, sans-serif;
+            letter-spacing: -0.01em;
+            margin: 0 0 12px;
+          }
+          .nf-meta { font: 13px -apple-system, sans-serif; opacity: 0.6; }
+          .nf-empty { opacity: 0.6; }
           img, video, iframe {
             max-width: 100%;
             height: auto;
-            border-radius: 6px;
+            border-radius: 12px;
           }
-          a { color: inherit; }
+          figure { margin: 20px 0; }
+          figcaption { font: 12px -apple-system, sans-serif; opacity: 0.6; margin-top: 6px; }
+          h2, h3, h4 { font-family: -apple-system, BlinkMacSystemFont, sans-serif; line-height: 1.25; margin-top: 1.6em; }
+          a { color: #0a84ff; color: -apple-system-control-accent; text-decoration-color: rgba(127, 127, 127, 0.5); }
           pre, code {
             font-family: ui-monospace, SFMono-Regular, monospace;
-            font-size: 13px;
+            font-size: 0.85em;
           }
           pre {
             overflow-x: auto;
             background: rgba(127, 127, 127, 0.12);
-            padding: 10px;
-            border-radius: 6px;
+            padding: 12px;
+            border-radius: 10px;
           }
           blockquote {
-            margin: 8px 0;
-            padding-left: 12px;
+            margin: 16px 0;
+            padding-left: 16px;
             border-left: 3px solid rgba(127, 127, 127, 0.4);
+            opacity: 0.85;
           }
         </style>
         </head>
-        <body>\(html)</body>
+        <body><div class="nf-page">\(html)</div></body>
         </html>
         """
     }

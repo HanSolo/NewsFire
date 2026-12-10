@@ -201,7 +201,12 @@ private final class ExtractionJob: NSObject, WKNavigationDelegate {
             view.loadHTMLString(pageHTML, baseURL: baseURL)
         }
 
-        let value = try await view.evaluateJavaScript(ReaderScript.source, in: nil, in: .defaultClient)
+        // callAsyncJavaScript has a real async/throws form (evaluateJavaScript(_:in:in:) only
+        // has a completion handler, so awaiting it returned immediately with no result).
+        let value = try await view.callAsyncJavaScript("return " + ReaderScript.source,
+                                                       arguments: [:],
+                                                       in: nil,
+                                                       contentWorld: .defaultClient)
         guard let json = value as? String else { throw ReaderError.extractionFailed }
         return json
     }

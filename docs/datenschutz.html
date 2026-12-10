@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NewsFire – Datenschutzerklärung</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.55 -apple-system, system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1.2rem; }
+  h1 { margin-bottom: .2rem; }
+  h2 { margin-top: 2.2rem; }
+  .meta { color: gray; margin-top: 0; }
+  .todo { background: #fff3bf; color: #000; padding: 0 .25em; border-radius: 3px; }
+  a { color: #e8590c; }
+</style>
+</head>
+<body>
+<h1>NewsFire – Datenschutzerklärung</h1>
+<p class="meta">Stand: 10. Dezember 2026 · <a href="privacy.html">English</a></p>
+
+<h2>Kurz gesagt</h2>
+<p>NewsFire hat keine Benutzerkonten, keine Analyse, keine Werbung und kein Tracking und enthält keine SDKs von Drittanbietern. Ich betreibe keine Server für die App und erhalte keine Ihrer Daten. Ihre Abonnements, Artikel und Einstellungen bleiben auf Ihrem Mac. Die einzige Ausnahme ist eine Zusammenfassung durch einen KI-Dienst in der Cloud, die Sie selbst einschalten müssen (siehe unten).</p>
+
+<h2>Verantwortlicher</h2>
+<p>Gerrit Grunwald, <span class="todo">[Straße und Hausnummer, PLZ, Ort]</span>, Deutschland<br>
+E-Mail: <span class="todo">[Ihre E-Mail-Adresse]</span></p>
+
+<h2>Was auf Ihrem Mac bleibt</h2>
+<ul>
+  <li>Ihre Feeds, Gruppen, Artikel, Gelesen- und Favoritenstatus sowie Offline-Kopien von Artikeln</li>
+  <li>Ihre Einstellungen und Regeln</li>
+  <li>Zwischengespeicherte Bilder und Website-Symbole</li>
+  <li>Ein kleiner Auszug Ihrer neuesten ungelesenen Schlagzeilen, den das Widget liest (über eine App-Gruppe auf Ihrem Mac mit dem Widget geteilt)</li>
+  <li>API-Schlüssel, die Sie für KI-Dienste in der Cloud eingeben, gespeichert im macOS-Schlüsselbund</li>
+</ul>
+<p>Mitteilungen und das Menüleistensymbol werden auf Ihrem Mac erzeugt. Nichts davon wird an mich gesendet.</p>
+
+<h2>Was die App aus dem Internet lädt</h2>
+<p>NewsFire kontaktiert die Websites der Feeds, die Sie abonniert haben. Das tut jeder Feedreader. Der Betreiber der Website kann dabei Ihre IP-Adresse und die Anfrage selbst sehen, wie bei jedem Besuch seiner Seite.</p>
+<ul>
+  <li><strong>Feeds</strong> werden direkt vom Herausgeber geladen.</li>
+  <li><strong>Bilder, Website-Symbole und Artikel</strong> (auch die Leseansicht, die die vollständige Artikelseite lädt) kommen direkt von der Seite des Herausgebers. Website-Symbole stammen von der Website selbst, nicht von einem Symboldienst.</li>
+  <li><strong>Eingebettete Medien</strong> in Artikeln, etwa YouTube- oder Vimeo-Videos, werden von diesen Anbietern geladen, wenn ein Artikel mit solchen Inhalten angezeigt wird. Dafür gelten deren eigene Datenschutzerklärungen.</li>
+</ul>
+
+<h2>Zusammenfassung und KI</h2>
+<p>Die Zusammenfassung ist optional und standardmäßig ausgeschaltet. Ohne KI-Dienst wird sie auf Ihrem Mac aus wiederkehrenden Wörtern der Schlagzeilen erstellt.</p>
+<ul>
+  <li><strong>Apple Intelligence:</strong> Der Text wird vom Sprachmodell von Apple direkt auf Ihrem Mac verarbeitet.</li>
+  <li><strong>Ollama:</strong> Der Text wird an die Serveradresse gesendet, die Sie eingeben. Standardmäßig ist das ein Server auf Ihrem eigenen Mac (localhost). Geben Sie eine andere Adresse ein, geht der Text an diesen Server.</li>
+  <li><strong>Anthropic, OpenAI oder ein anderer OpenAI-kompatibler Dienst:</strong> nur, nachdem Sie Ihren eigenen API-Schlüssel hinzugefügt und in den Einstellungen bestätigt haben. Wenn Sie eine Zusammenfassung öffnen oder aktualisieren, sendet Ihr Mac die Schlagzeilen, die ersten Zeilen der enthaltenen Artikel (je etwa 140 Zeichen) und den Namen der gewählten Gruppe oder des Feeds mit Ihrem API-Schlüssel an den gewählten Dienst. Die Daten gehen direkt von Ihrem Mac zum Anbieter, nicht über mich. Der Anbieter verarbeitet sie nach seinen eigenen Bedingungen und seiner Datenschutzerklärung, und die Nutzung kann Ihrem Konto bei ihm in Rechnung gestellt werden.</li>
+</ul>
+<p>Sie können die Zusammenfassung jederzeit in den Einstellungen ausschalten oder den Dienst wechseln. Wenn Sie einen API-Schlüssel in den Einstellungen entfernen, wird er aus dem Schlüsselbund gelöscht.</p>
+
+<h2>Kein Tracking</h2>
+<p>NewsFire verfolgt Sie nicht, verknüpft keine Daten mit anderen Apps oder Websites und erhebt keine Daten für Werbezwecke.</p>
+
+<h2>Ihre Daten und Ihre Rechte</h2>
+<p>Da ich Ihre Daten weder erhalte noch speichere, gibt es auf meiner Seite nichts, worauf Sie Auskunft verlangen oder was ich berichtigen oder löschen könnte. Um Ihre Daten von Ihrem Mac zu entfernen, nutzen Sie <em>Remove All Offline Copies</em> in den Einstellungen oder löschen Sie die App und die Ordner <code>~/Library/Containers/eu.hansolo.NewsFire</code> und <code>~/Library/Group Containers/group.eu.hansolo.NewsFire</code>. Für Daten, die Sie an einen KI-Anbieter gesendet haben, gilt dessen Datenschutzerklärung; wenden Sie sich für Auskunft oder Löschung an ihn.</p>
+<p>Sie haben das Recht, sich bei einer Datenschutz-Aufsichtsbehörde zu beschweren.</p>
+
+<h2>Kinder</h2>
+<p>NewsFire richtet sich nicht an Kinder und erhebt wissentlich keine Daten von irgendjemandem.</p>
+
+<h2>Änderungen</h2>
+<p>Ändert sich die App so, dass es diese Erklärung betrifft, aktualisiere ich diese Seite und ihr Datum.</p>
+
+<h2>Kontakt</h2>
+<p>Fragen zum Datenschutz: <span class="todo">[Ihre E-Mail-Adresse]</span></p>
+</body>
+</html>

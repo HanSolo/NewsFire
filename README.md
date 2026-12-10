@@ -1,0 +1,72 @@
+# NewsFire
+
+A fast, native RSS reader for macOS, written in Swift and SwiftUI. Free, no account, no tracking.
+
+NewsFire keeps your subscriptions and articles on your Mac. It can write a short daily briefing of your feeds with Apple Intelligence, a local Ollama model or (optionally) a cloud model you bring your own API key for.
+
+## Features
+
+**Reading**
+- RSS, Atom and JSON Feed, with automatic feed discovery when you paste a website address
+- Groups, unread and favorites views, search
+- Reader View: loads the full article from the website without ads and navigation, with serif or sans-serif text and adjustable size
+- Offline archive per feed, so opened articles stay readable without a connection
+- Day sections, site icons and article thumbnails in the list
+
+**Staying on top of things**
+- Rules: mute, favorite or notify by words in the title, summary or author, optionally per feed
+- Notifications per feed, Dock badge and an optional menu bar item
+- Widget (small, medium, large) with your latest unread headlines
+- Shortcuts actions through App Intents
+- `feed://` and `feeds://` links open in NewsFire
+- OPML import and export
+
+**Digest**
+- "What's the news today": a briefing for all feeds, one group or one feed, for the last 24 hours, 3 days or 7 days
+- Engines: Apple Intelligence (on this Mac), Ollama (local or on your network), Anthropic, or any OpenAI-compatible server
+- Without an engine, the digest shows recurring topics and headlines grouped by feed
+- Off by default. Cloud engines stay off until you add your own API key and confirm what is sent
+
+## Requirements
+
+- macOS 26.6 or later (as set in the project)
+- Xcode with the macOS 26 SDK or later to build
+- Apple Intelligence digests need a Mac that supports it. Everything else works without it.
+
+## Build
+
+1. Open `NewsFire.xcodeproj` in Xcode.
+2. In *Signing & Capabilities* choose your team for both targets, **NewsFire** and **WidgetExtension**.
+3. Both targets share the App Group `group.eu.hansolo.NewsFire`. If you build under a different bundle identifier, change the App Group in both targets and in `NewsFire/Shared/Storage.swift`.
+4. Both targets need the *App Sandbox* capability. The app also needs *Outgoing Connections (Client)* and *User Selected File: Read/Write* (OPML import and export).
+5. Run the **NewsFire** scheme.
+
+If the widget does not show up in the widget gallery after a rebuild, run the app once from `/Applications`, make sure only one copy of NewsFire is installed, and see [Widget troubleshooting](#widget-troubleshooting).
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `NewsFire/Models` | SwiftData models: `Feed`, `Folder`, `Article` |
+| `NewsFire/Services` | Feed fetching and parsing, feed discovery, sync, OPML, notifications, App Intents |
+| `NewsFire/Reader` | Reader View script, extraction and the offline store |
+| `NewsFire/Rules` | Rules for muting, favoriting and notifying |
+| `NewsFire/AI` | Digest engine and the Apple Intelligence, Ollama, Anthropic and OpenAI-compatible clients, Keychain access |
+| `NewsFire/Design` | Image and site icon cache, shared views, the flame mark |
+| `NewsFire/Shared` | Code shared with the widget (storage, widget snapshot) |
+| `NewsFire/Views` | SwiftUI views |
+| `Widget` | WidgetKit extension |
+| `docs` | Privacy policy and support page (published with GitHub Pages) |
+
+## Privacy
+
+NewsFire has no accounts, no analytics and no tracking, and it contains no third-party SDKs. Feeds and articles are loaded directly from the publishers. The privacy policy is in [`docs/privacy.html`](docs/privacy.html) (English) and [`docs/datenschutz.html`](docs/datenschutz.html) (German).
+
+Article text leaves your Mac for a digest only if you choose a cloud engine or a server that is not on your Mac. API keys are stored in the macOS Keychain.
+
+## Widget troubleshooting
+
+- Open NewsFire once so it can save a snapshot of your unread headlines for the widget.
+- Check that the extension is enabled: `pluginkit -mAvv -i eu.hansolo.NewsFire.Widget`. A leading `+` means enabled; `pluginkit -e use -i eu.hansolo.NewsFire.Widget` enables it.
+- `killall chronod NotificationCenter` makes macOS reload widget data.
+- Two copies of the app with the same bundle identifier (for example an old build in `/Applications`) confuse macOS. Keep one.

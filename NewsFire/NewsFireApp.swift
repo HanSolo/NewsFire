@@ -60,6 +60,7 @@ struct NewsFireApp: App {
 
         WindowGroup("Digest", id: "digest", for: DigestScope.self) { $scope in
             DigestView(scope: scope ?? .all)
+                .modelContainer(container)
         }
         .modelContainer(container)
         .defaultSize(width: 640, height: 640)
@@ -69,8 +70,9 @@ struct NewsFireApp: App {
         }
         .modelContainer(container)
 
-        MenuBarExtra("NewsFire", systemImage: "newspaper", isInserted: $showMenuBarExtra) {
+        MenuBarExtra("NewsFire", image: "MenuBarIcon", isInserted: $showMenuBarExtra) {
             MenuBarContentView()
+                .modelContainer(container)
         }
         .modelContainer(container)
     }

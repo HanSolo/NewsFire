@@ -20,10 +20,10 @@ final class NetworkMonitor {
     @ObservationIgnored private let monitor = NWPathMonitor()
 
     private init() {
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { path in
             let online = path.status == .satisfied
             Task { @MainActor in
-                self?.update(online: online)
+                NetworkMonitor.shared.update(online: online)
             }
         }
         monitor.start(queue: DispatchQueue(label: "eu.hansolo.NewsFire.network"))

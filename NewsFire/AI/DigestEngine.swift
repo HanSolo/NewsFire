@@ -6,8 +6,9 @@
 //
 //  With Apple Intelligence enabled the headlines are summarized on-device in
 //  several small steps (the model's context window is only 4096 tokens for input
-//  and output together). Without it, the digest is a list of recurring topics
-//  and headlines grouped by feed, which needs no model at all.
+//  and output together). Alternatively an Ollama server can write the briefing.
+//  Without either, the digest is a list of recurring topics and headlines
+//  grouped by feed, which needs no model at all.
 //
 
 import Foundation
@@ -56,6 +57,67 @@ nonisolated enum DigestPeriod: String, CaseIterable, Identifiable {
     }
 }
 
+/// The engine picked in Settings.
+nonisolated enum DigestBackend: String {
+    case apple
+    case ollama
+    case anthropic
+    case openAI = "openai"
+}
+
+/// Which model writes the briefing.
+nonisolated enum DigestEngineChoice: Hashable, Sendable {
+    case apple
+    case ollama(host: String, model: String)
+    case anthropic(model: String)
+    case openAI(host: String, model: String)
+
+    var isApple: Bool { if case .apple = self { return true } else { return false } }
+
+    var footnote: String {
+        switch self {
+            case .apple:
+                return "Summarized on this Mac with Apple Intelligence"
+            case .ollama(let host, let model):
+                return OllamaClient.isLocal(host)
+                    ? "Summarized on this Mac with Ollama (\(model))"
+                    : "Summarized with Ollama (\(model)) on \(OllamaClient.displayHost(host))"
+            case .anthropic(let model):
+                return "Summarized with \(model) through the Anthropic API"
+            case .openAI(let host, let model):
+                return OpenAIClient.isLocal(host)
+                    ? "Summarized on this Mac with \(model)"
+                    : "Summarized with \(model) through \(OpenAIClient.displayHost(host))"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+            case .apple                 : return "apple.intelligence"
+            case .ollama                : return "sparkles"
+            case .anthropic, .openAI    : return "cloud"
+        }
+    }
+
+    /// Characters per request. Apple's window is 4096 tokens, Ollama requests ask for 8192, hosted models have far more.
+    var chunkBudget: Int {
+        switch self {
+            case .apple                 : return 2800
+            case .ollama                : return 6000
+            case .anthropic, .openAI    : return 12000
+        }
+    }
+
+    /// How many articles are looked at.
+    var maxItems: Int {
+        switch self {
+            case .apple                 : return 90
+            case .ollama                : return 150
+            case .anthropic, .openAI    : return 200
+        }
+    }
+}
+
 nonisolated struct DigestItem: Identifiable, Hashable {
     let id        : UUID
     let title     : String
@@ -71,6 +133,7 @@ nonisolated struct DigestResult {
     var topics      : [String]
     var items       : [DigestItem]
     var usedAI      : Bool
+    var engine      : DigestEngineChoice?
     var generatedAt : Date
 }
 
@@ -86,17 +149,15 @@ final class DigestModel {
     @ObservationIgnored private var cache: [String: DigestResult] = [:]
     @ObservationIgnored private var generation = 0
 
-    /// Newest articles looked at, and how long a cached digest stays valid.
-    private static let maxItemsForAI = 90
+    /// How long a cached digest stays valid.
     private static let cacheLifetime : TimeInterval = 30 * 60
-    private static let chunkBudget   = 2800      // characters per request, see the context window note above
 
-    func load(scope: DigestScope, period: DigestPeriod, scopeName: String, useAI: Bool, context: ModelContext, force: Bool) async {
+    func load(scope: DigestScope, period: DigestPeriod, scopeName: String, engine: DigestEngineChoice?, context: ModelContext, force: Bool) async {
         generation += 1
         let myGeneration = generation
 
         let items = gather(scope: scope, period: period, context: context)
-        let key   = "\(scope)|\(period.rawValue)|\(useAI)|\(items.count)|\(items.first?.id.uuidString ?? "-")"
+        let key   = "\(scope)|\(period.rawValue)|\(engine.map { "\($0)" } ?? "none")|\(items.count)|\(items.first?.id.uuidString ?? "-")"
 
         if !force, let cached = cache[key], Date.now.timeIntervalSince(cached.generatedAt) < Self.cacheLifetime {
             result    = cached
@@ -112,14 +173,14 @@ final class DigestModel {
         var summary: String?
         var notice : String?
 
-        if useAI, !items.isEmpty {
-            (summary, notice) = await summarize(items: items, scopeName: scopeName, period: period, myGeneration: myGeneration)
+        if let engine, !items.isEmpty {
+            (summary, notice) = await summarize(items: items, scopeName: scopeName, period: period, engine: engine, myGeneration: myGeneration)
         }
 
         // A newer request replaced this one (scope or period changed meanwhile).
         guard myGeneration == generation, !Task.isCancelled else { return }
 
-        let finished = DigestResult(summary: summary, notice: notice, topics: topics, items: items, usedAI: summary != nil, generatedAt: .now)
+        let finished = DigestResult(summary: summary, notice: notice, topics: topics, items: items, usedAI: summary != nil, engine: summary != nil ? engine : nil, generatedAt: .now)
         cache[key] = finished
         result     = finished
     }
@@ -151,15 +212,34 @@ final class DigestModel {
         return items
     }
 
-    // MARK: Summarizing (Apple Intelligence)
+    // MARK: Summarizing (Apple Intelligence or Ollama)
 
-    private func summarize(items: [DigestItem], scopeName: String, period: DigestPeriod, myGeneration: Int) async -> (String?, String?) {
-        let model = SystemLanguageModel.default
-        guard model.isAvailable else {
-            return (nil, "Apple Intelligence isn't available right now.")
+    private func summarize(items: [DigestItem], scopeName: String, period: DigestPeriod, engine: DigestEngineChoice, myGeneration: Int) async -> (String?, String?) {
+        let language: String
+        let generate: (String, String) async throws -> String
+
+        switch engine {
+            case .apple:
+                let model = SystemLanguageModel.default
+                guard model.isAvailable else {
+                    return (nil, "Apple Intelligence isn't available right now.")
+                }
+                language = Self.languageName(for: model)
+                generate = { try await Self.generateApple(instructions: $0, prompt: $1) }
+
+            case .ollama(let host, let name):
+                language = Self.languageName(for: nil)
+                generate = { try await OllamaClient.chat(host: host, model: name, system: $0, prompt: $1) }
+
+            case .anthropic(let name):
+                language = Self.languageName(for: nil)
+                generate = { try await AnthropicClient.message(model: name, system: $0, prompt: $1) }
+
+            case .openAI(let host, let name):
+                language = Self.languageName(for: nil)
+                generate = { try await OpenAIClient.chat(host: host, model: name, system: $0, prompt: $1) }
         }
 
-        let language     = Self.languageName(for: model)
         let instructions = """
         You write short news briefings for the reader of a news reader app. \
         Use only the facts in the text you are given and never invent details. \
@@ -167,17 +247,18 @@ final class DigestModel {
         Every point is one line that starts with "• ".
         """
 
-        let picked = Self.diversified(items, limit: Self.maxItemsForAI)
+        let picked = Self.diversified(items, limit: engine.maxItems)
         let lines  = picked.map { item -> String in
             let title = String(item.title.prefix(140))
             return item.snippet.isEmpty ? "- \(title)" : "- \(title) — \(item.snippet)"
         }
 
         // Step 1: summarize batches of headlines.
-        let batches = Self.chunk(lines, budget: Self.chunkBudget)
+        let batches = Self.chunk(lines, budget: engine.chunkBudget)
         var partials: [String] = []
         var filtered = 0
         var failed   = 0
+        var lastProblem: String?
 
         for (index, batch) in batches.enumerated() {
             guard myGeneration == generation, !Task.isCancelled else { return (nil, nil) }
@@ -190,19 +271,31 @@ final class DigestModel {
             \(batch.joined(separator: "\n"))
             """
             do {
-                partials.append(try await generate(instructions: instructions, prompt: prompt))
+                partials.append(try await generate(instructions, prompt))
             } catch let error as LanguageModelSession.GenerationError {
                 switch error {
                     case .guardrailViolation : filtered += 1
                     default                  : failed   += 1
                 }
+            } catch let error as OllamaError {
+                failed += 1
+                lastProblem = error.errorDescription
+                // No point in trying the remaining batches if the server isn't there.
+                if error.isConnectionProblem { return (nil, "\(error.localizedDescription) Showing the quick digest instead.") }
+            } catch let error as CloudLLMError {
+                failed += 1
+                lastProblem = error.errorDescription
+                if error.isFatal { return (nil, "\(error.localizedDescription) Showing the quick digest instead.") }
+            } catch is CancellationError {
+                return (nil, nil)
             } catch {
                 failed += 1
             }
         }
 
         guard !partials.isEmpty else {
-            return (nil, "The on-device model couldn't summarize these articles, so here is the quick digest instead.")
+            if let lastProblem { return (nil, "\(lastProblem) Showing the quick digest instead.") }
+            return (nil, "The model couldn't summarize these articles, so here is the quick digest instead.")
         }
 
         // Step 2: merge partial briefings until one is left. Each merge request
@@ -214,7 +307,7 @@ final class DigestModel {
             phase = "Putting it together…"
 
             var merged: [String] = []
-            for group in Self.chunk(current, budget: Self.chunkBudget) {
+            for group in Self.chunk(current, budget: engine.chunkBudget) {
                 if group.count == 1 {
                     merged.append(group[0])
                     continue
@@ -225,7 +318,7 @@ final class DigestModel {
 
                 \(group.joined(separator: "\n"))
                 """
-                if let combined = try? await generate(instructions: instructions, prompt: prompt) {
+                if let combined = try? await generate(instructions, prompt) {
                     merged.append(combined)
                 } else {
                     merged.append(group.joined(separator: "\n"))
@@ -247,7 +340,7 @@ final class DigestModel {
 
     /// A fresh session per request: the 4096-token window is per session,
     /// and a session also remembers everything it has said before.
-    private func generate(instructions: String, prompt: String) async throws -> String {
+    private static func generateApple(instructions: String, prompt: String) async throws -> String {
         let session  = LanguageModelSession(instructions: instructions)
         let response = try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.3))
         return response.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -256,9 +349,10 @@ final class DigestModel {
     // MARK: Helpers
 
     /// The language the briefing is written in: the Mac's language if the model supports it, otherwise English.
-    private static func languageName(for model: SystemLanguageModel) -> String {
+    /// Without a system model (Ollama) the Mac's language is used; most Ollama models handle the common ones.
+    private static func languageName(for model: SystemLanguageModel?) -> String {
         let locale = Locale.current
-        guard model.supportsLocale(locale),
+        guard model?.supportsLocale(locale) ?? true,
               let code = locale.language.languageCode?.identifier,
               let name = Locale(identifier: "en").localizedString(forLanguageCode: code) else {
             return "English"
