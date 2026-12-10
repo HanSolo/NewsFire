@@ -19,6 +19,11 @@ struct WidgetArticle: Codable, Identifiable, Hashable {
     var linkString : String?
 
     var link: URL? { linkString.flatMap(URL.init(string:)) }
+
+    /// What a tap on the widget row opens: the article inside NewsFire.
+    /// (The article's web address must not be used here: widget links are delivered
+    /// to the app, which would take a plain https address for a feed to add.)
+    var appURL: URL? { URL(string: "newsfire://article/\(id)") }
 }
 
 enum WidgetSnapshotStore {
@@ -47,7 +52,6 @@ enum WidgetSnapshotStore {
             NSLog("NewsFire widget snapshot NOT saved: App Group container is not available")
             return
         }
-        NSLog("NewsFire widget snapshot: %d articles -> %@", snapshot.articles.count, fileURL.path)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         

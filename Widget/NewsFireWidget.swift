@@ -101,7 +101,7 @@ struct HeadlineWidgetView: View {
 
     @ViewBuilder
     private func articleRow(_ article: WidgetArticle) -> some View {
-        if let link = article.link {
+        if let link = article.appURL {
             Link(destination: link) {
                 rowContent(article)
             }

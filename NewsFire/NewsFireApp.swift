@@ -40,6 +40,22 @@ struct NewsFireApp: App {
                 .frame(minWidth: 900, minHeight: 560)
                 // feed://example.com/rss and feeds:// links open the Add Feed sheet.
                 .onOpenURL { url in
+                    let scheme = url.scheme?.lowercased() ?? ""
+
+                    // newsfire://article/<id> comes from the widget and opens that article.
+                    if scheme == "newsfire" {
+                        if url.host == "article", let id = url.pathComponents.dropFirst().first {
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(300))
+                                NotificationCenter.default.post(name: .openArticleRequested, object: nil, userInfo: ["articleID": id])
+                            }
+                        }
+                        return
+                    }
+
+                    // Only feed links are feed addresses. Plain http(s) links (older widget
+                    // versions sent article addresses this way) must not open "Add Feed".
+                    guard scheme != "http", scheme != "https" else { return }
                     guard let address = FeedURL.normalized(from: url) else { return }
                     FeedURL.pending = address
                     NotificationCenter.default.post(name: .addFeedRequested, object: nil, userInfo: ["url": address])

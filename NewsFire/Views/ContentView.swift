@@ -445,6 +445,8 @@ struct ContentView: View {
     private var detailPane: some View {
         if let article = selectedArticle {
             ArticleDetailView(article: article)
+        } else if feeds.isEmpty {
+            SuggestedFeedsView()
         } else {
             VStack(spacing: 14) {
                 AppIconTile(size: 96)
