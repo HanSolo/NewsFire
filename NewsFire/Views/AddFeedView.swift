@@ -26,6 +26,7 @@ struct AddFeedView: View {
     @State      private var discoveryError     : String?
     @State      private var discoveredFeeds    : [DiscoveredFeed] = []
     @State      private var selectedDiscovered : Set<UUID>        = []
+    @State      private var discoveryTask       : Task<Void, Never>?
     
 
     var body: some View {
@@ -176,7 +177,11 @@ struct AddFeedView: View {
             }
 
             HStack {
-                Button("Close") { showingDiscovery = false }
+                Button("Close") {
+                    discoveryTask?.cancel()
+                    isDiscovering    = false
+                    showingDiscovery = false
+                }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if !isDiscovering {
@@ -203,20 +208,21 @@ struct AddFeedView: View {
         discoveredFeeds    = []
         selectedDiscovered = []
 
-        Task {
+        discoveryTask?.cancel()
+        discoveryTask = Task {
             do {
                 let results = try await FeedDiscovery.discover(from: url)
-                await MainActor.run {
-                    discoveredFeeds = results
-                    // Pre-select everything found.
-                    selectedDiscovered = Set(results.map(\.id))
-                    isDiscovering      = false
-                }
+                guard !Task.isCancelled else { return }
+                discoveredFeeds = results
+                // Pre-select everything found.
+                selectedDiscovered = Set(results.map(\.id))
+                isDiscovering      = false
+            } catch is CancellationError {
+                return
             } catch {
-                await MainActor.run {
-                    discoveryError = (error as? FeedDiscoveryError)?.errorDescription ?? error.localizedDescription
-                    isDiscovering  = false
-                }
+                guard !Task.isCancelled else { return }
+                discoveryError = (error as? FeedDiscoveryError)?.errorDescription ?? error.localizedDescription
+                isDiscovering  = false
             }
         }
     }
