@@ -25,7 +25,7 @@ struct ContentView: View {
     @Query(sort: \Feed.title)    private var feeds   : [Feed]
     @Query(sort: \Folder.name)   private var folders : [Folder]
 
-    @State private var selection           : SidebarSelection? = .all
+    @State private var selection           : SidebarSelection? = .unread
     @State private var selectedArticle     : Article?
     @State private var settingsFeed        : Feed?
     @State private var showingNewFolder    : Bool              = false
@@ -33,7 +33,8 @@ struct ContentView: View {
     @State private var folderNameDraft     : String            = ""
     @State private var showingOPMLImporter : Bool              = false
     @State private var importMessage       : String?
-    @State private var collapsedFolderIDs  : Set<UUID>         = []
+    /// Groups are closed at every start; only the ones opened in this session are listed here.
+    @State private var expandedFolderIDs   : Set<UUID>         = []
     @State private var searchText          : String            = ""
 
     private static let allowedImportTypes  : [UTType]          = {
@@ -196,7 +197,7 @@ struct ContentView: View {
                 ForEach(folders) { folder in
                     folderRow(folder)
 
-                    if !collapsedFolderIDs.contains(folder.id) {
+                    if expandedFolderIDs.contains(folder.id) {
                         ForEach(folder.feeds) { feed in
                             feedRow(feed)
                                 .padding(.leading, 18)   // ← the indent
@@ -223,7 +224,7 @@ struct ContentView: View {
                 Button {
                     toggleFolder(folder)
                 } label: {
-                    Image(systemName: collapsedFolderIDs.contains(folder.id) ? "chevron.right" : "chevron.down")
+                    Image(systemName: expandedFolderIDs.contains(folder.id) ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 14)   // fixed width keeps text aligned
@@ -238,7 +239,7 @@ struct ContentView: View {
                 CountBadge(count: folder.unreadCount)
             }
         } icon: {
-            Image(systemName: collapsedFolderIDs.contains(folder.id) ? "folder" : "folder.fill")
+            Image(systemName: expandedFolderIDs.contains(folder.id) ? "folder.fill" : "folder")
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(.tint)
         }
@@ -265,10 +266,10 @@ struct ContentView: View {
     }
 
     private func toggleFolder(_ folder: Folder) {
-        if collapsedFolderIDs.contains(folder.id) {
-            collapsedFolderIDs.remove(folder.id)
+        if expandedFolderIDs.contains(folder.id) {
+            expandedFolderIDs.remove(folder.id)
         } else {
-            collapsedFolderIDs.insert(folder.id)
+            expandedFolderIDs.insert(folder.id)
         }
     }
 
@@ -500,6 +501,8 @@ struct ContentView: View {
                 feed.folder = folder
             }
         }
+        // Show where the feeds went.
+        if let folder { expandedFolderIDs.insert(folder.id) }
         try? context.save()
     }
 
