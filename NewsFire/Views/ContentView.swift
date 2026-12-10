@@ -21,6 +21,7 @@ enum SidebarSelection: Hashable {
 
 struct ContentView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.openWindow)   private var openWindow
     @Query(sort: \Feed.title)    private var feeds   : [Feed]
     @Query(sort: \Folder.name)   private var folders : [Folder]
 
@@ -101,6 +102,20 @@ struct ContentView: View {
             Text(importMessage ?? "")
         }
         .searchable(text: $searchText, prompt: "Search articles")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !NetworkMonitor.shared.isOnline {
+                Label("Offline — showing saved articles", systemImage: "wifi.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+            }
+        }
+        // Catch up as soon as the connection is back.
+        .onReceive(NotificationCenter.default.publisher(for: .networkReconnected)) { _ in
+            Task { await SyncManager.shared.syncAll(feeds: feeds, context: context) }
+        }
         .task { restartMonitoring() }
         .onChange(of: feeds.map(\.id)) { _, _ in
             restartMonitoring()
@@ -215,6 +230,10 @@ struct ContentView: View {
             return !ids.isEmpty
         }
         .contextMenu {
+            Button("Summarize…") {
+                openWindow(id: "digest", value: DigestScope.folder(folder.id))
+            }
+            Divider()
             Button("Rename…") {
                 folderNameDraft = folder.name
                 renamingFolder  = folder
@@ -268,8 +287,10 @@ struct ContentView: View {
         // Explicitly remove the feed's articles. The .cascade delete
         // rule is unreliable here, so do it manually.
         for article in feed.articles {
+            ReaderStore.remove(article.id)
             context.delete(article)
         }
+        OfflineFeeds.set(false, for: feed.id)
 
         context.delete(feed)
         try? context.save()

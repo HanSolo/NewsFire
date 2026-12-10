@@ -12,29 +12,42 @@ import SwiftData
 struct NewsFireApp: App {
     let container: ModelContainer
 
+    @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = false
+
     init() {
         do {
             container = try Storage.makeContainer()
-        } catch {            
+        } catch {
             container = Storage.makeFallbackContainer()
         }
+        AppContainer.main = container
 
         NotificationManager.shared.requestPermission()
+        _ = NetworkMonitor.shared
 
         let context = container.mainContext
         NotificationManager.shared.modelContext = context
         Task { @MainActor in
             SyncManager.shared.publishSnapshot(context: context)
+            Self.removeOrphanedOfflineCopies(context: context)
         }
     }
 
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
                 .frame(minWidth: 900, minHeight: 560)
+                // feed://example.com/rss and feeds:// links open the Add Feed sheet.
+                .onOpenURL { url in
+                    guard let address = FeedURL.normalized(from: url) else { return }
+                    FeedURL.pending = address
+                    NotificationCenter.default.post(name: .addFeedRequested, object: nil, userInfo: ["url": address])
+                }
         }
         .modelContainer(container)
+        // One window; further feed:// links reuse it instead of opening new ones.
+        .handlesExternalEvents(matching: ["*"])
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Feed…") {
@@ -42,6 +55,35 @@ struct NewsFireApp: App {
                 }
                     .keyboardShortcut("n", modifiers: .command)
             }
+            DigestCommands()
+        }
+
+        WindowGroup("Digest", id: "digest", for: DigestScope.self) { $scope in
+            DigestView(scope: scope ?? .all)
+        }
+        .modelContainer(container)
+        .defaultSize(width: 640, height: 640)
+
+        Settings {
+            SettingsView()
+        }
+        .modelContainer(container)
+
+        MenuBarExtra("NewsFire", systemImage: "newspaper", isInserted: $showMenuBarExtra) {
+            MenuBarContentView()
+        }
+        .modelContainer(container)
+    }
+
+    /// Offline copies of articles that were deleted (unsubscribed feeds, pruning) are removed at launch.
+    @MainActor
+    private static func removeOrphanedOfflineCopies(context: ModelContext) {
+        var descriptor = FetchDescriptor<Article>()
+        descriptor.propertiesToFetch = [\Article.id]
+        guard let articles = try? context.fetch(descriptor) else { return }
+        let ids = Set(articles.map(\.id))
+        Task.detached {
+            ReaderStore.removeOrphans(keeping: ids)
         }
     }
 }

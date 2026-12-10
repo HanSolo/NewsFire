@@ -10,6 +10,9 @@ import SwiftUI
 import SwiftData
 
 struct AddFeedView: View {
+    /// Pre-fills the address, e.g. from a feed:// link.
+    var initialURL: String?
+
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss)      private var dismiss
     
@@ -60,7 +63,12 @@ struct AddFeedView: View {
         }
         .padding(24)
         .frame(width: 440)
-        .onAppear { fieldFocused = true }
+        .onAppear {
+            if let initialURL, urlString.isEmpty {
+                urlString = initialURL
+            }
+            fieldFocused = true
+        }
         .sheet(isPresented: $showingDiscovery) {
             discoverySheet
         }
@@ -96,8 +104,11 @@ struct AddFeedView: View {
 
     private func normalizedURL() -> URL? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
+        // Accepts feed:// and feeds:// addresses as well and turns them into https.
+        guard let raw     = URL(string: trimmed),
+              let address = FeedURL.normalized(from: raw),
+              let url     = URL(string: address),
+              let scheme  = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return nil }
         return url
     }

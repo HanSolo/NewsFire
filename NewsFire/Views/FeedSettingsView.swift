@@ -48,6 +48,20 @@ struct FeedSettingsView: View {
                     }
                 }
 
+                Section("Offline reading") {
+                    Toggle("Download full articles", isOn: Binding(
+                        get: { OfflineFeeds.isEnabled(feed.id) },
+                        set: { enabled in
+                            OfflineFeeds.set(enabled, for: feed.id)
+                            if enabled {
+                                OfflineArchiver.shared.enqueue(articles: feed.articles)
+                            }
+                        }))
+                    Text("New articles are downloaded in full, with images, so you can read them without a connection.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Refresh") {
                     Picker("Interval", selection: $feed.refreshInterval) {
                         Text("5 minutes").tag(300.0)
@@ -89,8 +103,10 @@ struct FeedSettingsView: View {
     private func deleteFeed() {
         SyncManager.shared.stopMonitoring(feedID: feed.id)
         for article in feed.articles {
+            ReaderStore.remove(article.id)
             context.delete(article)
         }
+        OfflineFeeds.set(false, for: feed.id)
         context.delete(feed)
         try? context.save()
         dismiss()

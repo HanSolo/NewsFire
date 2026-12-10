@@ -1,0 +1,39 @@
+//
+//  NetworkMonitor.swift
+//  NewsFire
+//
+
+import Foundation
+import Network
+import Observation
+
+/// Tracks whether the Mac currently has a usable network path.
+/// Background refreshes and the offline archiver pause while offline;
+/// when the connection returns, `.networkReconnected` is posted.
+@MainActor
+@Observable
+final class NetworkMonitor {
+    static let shared = NetworkMonitor()
+
+    private(set) var isOnline = true
+
+    @ObservationIgnored private let monitor = NWPathMonitor()
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                self?.update(online: online)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "eu.hansolo.NewsFire.network"))
+    }
+
+    private func update(online: Bool) {
+        let wasOnline = isOnline
+        isOnline = online
+        if online && !wasOnline {
+            NotificationCenter.default.post(name: .networkReconnected, object: nil)
+        }
+    }
+}

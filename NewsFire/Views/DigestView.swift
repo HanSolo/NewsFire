@@ -1,0 +1,267 @@
+//
+//  DigestView.swift
+//  NewsFire
+//
+//  "What happened today": a briefing for all feeds, a group or a single feed.
+//
+
+import SwiftUI
+import SwiftData
+import AppKit
+
+struct DigestView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.openWindow)   private var openWindow
+
+    @Query(sort: \Folder.name) private var folders : [Folder]
+    @Query(sort: \Feed.title)  private var feeds   : [Feed]
+
+    @AppStorage("aiSummariesEnabled") private var aiEnabled : Bool = false
+    @AppStorage("digestPeriod")       private var periodRaw : String = DigestPeriod.day.rawValue
+
+    @State private var scope : DigestScope
+    @State private var model = DigestModel()
+
+    init(scope: DigestScope) {
+        _scope = State(initialValue: scope)
+    }
+
+    private var period: DigestPeriod {
+        DigestPeriod(rawValue: periodRaw) ?? .day
+    }
+
+    private var aiReady: Bool { aiEnabled && AIStatus.isAvailable }
+
+    private var scopeName: String {
+        switch scope {
+            case .all               : return "all feeds"
+            case .folder(let id)    : return folders.first { $0.id == id }?.name ?? "this group"
+            case .feed(let id)      : return feeds.first { $0.id == id }?.title ?? "this feed"
+        }
+    }
+
+    private var headline: String {
+        switch (scope, period) {
+            case (.all, .day)           : return "What's the news today"
+            case (.all, _)              : return "What's the news"
+            case (_, .day)              : return "What happened in \(scopeName) today"
+            default                     : return "What happened in \(scopeName)"
+        }
+    }
+
+    /// Reload whenever one of these changes.
+    private var reloadKey: String { "\(scope)|\(periodRaw)|\(aiReady)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            controls
+                .padding([.horizontal, .top], 16)
+                .padding(.bottom, 10)
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(headline)
+                        .font(.title2.bold())
+
+                    if model.isWorking && model.result == nil {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(model.phase).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let result = model.result {
+                        content(result)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+            }
+        }
+        .frame(minWidth: 480, minHeight: 420)
+        .navigationTitle("Digest")
+        .task(id: reloadKey) {
+            await reload(force: false)
+        }
+    }
+
+    // MARK: Controls
+
+    private var controls: some View {
+        HStack {
+            Picker("Scope", selection: $scope) {
+                Text("All Feeds").tag(DigestScope.all)
+                if !folders.isEmpty {
+                    Divider()
+                    ForEach(folders) { folder in
+                        Label(folder.name, systemImage: "folder").tag(DigestScope.folder(folder.id))
+                    }
+                }
+                if !feeds.isEmpty {
+                    Divider()
+                    ForEach(feeds) { feed in
+                        Text(feed.title).tag(DigestScope.feed(feed.id))
+                    }
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 240)
+
+            Picker("Period", selection: $periodRaw) {
+                ForEach(DigestPeriod.allCases) { period in
+                    Text(period.label).tag(period.rawValue)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 160)
+
+            Spacer()
+
+            if model.isWorking {
+                ProgressView().controlSize(.small)
+            }
+            Button {
+                Task { await reload(force: true) }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .disabled(model.isWorking)
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private func content(_ result: DigestResult) -> some View {
+        if model.isWorking {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(model.phase).foregroundStyle(.secondary)
+            }
+        }
+
+        if result.items.isEmpty {
+            Text("No articles in this period.")
+                .foregroundStyle(.secondary)
+        } else {
+            if let summary = result.summary {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(summary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Label("Summarized on this Mac with Apple Intelligence", systemImage: "apple.intelligence")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Label("Quick digest", systemImage: "list.bullet.rectangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !aiEnabled {
+                    Text(aiHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let notice = result.notice {
+                Label(notice, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !result.topics.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recurring topics").font(.headline)
+                    FlowText(items: result.topics)
+                }
+            }
+
+            sources(result)
+        }
+    }
+
+    private var aiHint: String {
+        switch AIStatus.state {
+            case .available           : return "Turn on summaries in Settings ▸ General to get a written briefing."
+            case .unavailable(let why): return why
+        }
+    }
+
+    private func sources(_ result: DigestResult) -> some View {
+        let grouped = Dictionary(grouping: result.items, by: \.feedID)
+        let order   = result.items.reduce(into: [UUID]()) { if !$0.contains($1.feedID) { $0.append($1.feedID) } }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("\(result.items.count) article\(result.items.count == 1 ? "" : "s")")
+                .font(.headline)
+
+            ForEach(order, id: \.self) { feedID in
+                if let items = grouped[feedID] {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(items[0].feedTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(items) { item in
+                            Button {
+                                open(item)
+                            } label: {
+                                Text(item.title)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    private func reload(force: Bool) async {
+        await model.load(scope: scope, period: period, scopeName: scopeName, useAI: aiReady, context: context, force: force)
+    }
+
+    private func open(_ item: DigestItem) {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if !NSApplication.shared.windows.contains(where: { $0.isVisible && $0.canBecomeMain && $0.title != "Digest" }) {
+            openWindow(id: "main")
+        }
+        let id = item.id.uuidString
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            NotificationCenter.default.post(name: .openArticleRequested, object: nil, userInfo: ["articleID": id])
+        }
+    }
+}
+
+/// Topic chips that wrap onto several lines.
+private struct FlowText: View {
+    let items: [String]
+
+    var body: some View {
+        // A plain, wrapping text line is enough here and avoids a custom layout.
+        Text(items.joined(separator: "  ·  "))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Menu command
+
+struct DigestCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Today's Digest") {
+                openWindow(id: "digest", value: DigestScope.all)
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+        }
+    }
+}

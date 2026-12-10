@@ -15,6 +15,7 @@ struct ArticleListView: View {
     @Binding var selectedArticle: Article?
     
     @State private var showingAddFeed : Bool = false
+    @State private var pendingFeedURL : String?
     @State private var isSyncing      : Bool = false
     
     
@@ -108,6 +109,11 @@ struct ArticleListView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .help("Settings")
+
                 Button(action: onNewFolder) {
                     Image(systemName: "folder.badge.plus")
                 }
@@ -163,11 +169,21 @@ struct ArticleListView: View {
                 .help("Mark All as Read")
             }
         }
-        .sheet(isPresented: $showingAddFeed) {
-            AddFeedView()
+        .sheet(isPresented: $showingAddFeed, onDismiss: { pendingFeedURL = nil }) {
+            AddFeedView(initialURL: pendingFeedURL)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .addFeedRequested)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .addFeedRequested)) { note in
+            pendingFeedURL = note.userInfo?["url"] as? String
+            FeedURL.pending = nil
             showingAddFeed = true
+        }
+        .task {
+            // A feed:// link that launched the app arrives before this view exists.
+            if let address = FeedURL.pending {
+                FeedURL.pending = nil
+                pendingFeedURL  = address
+                showingAddFeed  = true
+            }
         }
     }
 

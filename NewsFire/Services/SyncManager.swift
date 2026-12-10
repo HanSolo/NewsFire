@@ -5,6 +5,7 @@
 //  Created by Gerrit Grunwald on 09.12.26.
 //
 
+import AppKit
 import Foundation
 import SwiftData
 import WidgetKit
@@ -38,7 +39,10 @@ final class SyncManager {
                 try? await Task.sleep(nanoseconds: UInt64(initialDelay * 1_000_000_000))
             }
             while !Task.isCancelled {
-                await self?.sync(feed: feed, context: context)
+                // Background refreshes pause while offline; they resume on reconnect.
+                if NetworkMonitor.shared.isOnline {
+                    await self?.sync(feed: feed, context: context)
+                }
                 let nanoseconds = UInt64(max(feed.refreshInterval, 60) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanoseconds)
             }
@@ -122,14 +126,25 @@ final class SyncManager {
             var known    = Set(feed.articles.map { $0.guid })
             var added    = 0
             var notified = 0
+            var inserted : [Article] = []
+            let rules    = RuleStore.load()
 
             for parsed in result.articles where known.insert(parsed.guid).inserted {
                 let article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author)
                 article.feed = feed
                 context.insert(article)
+                inserted.append(article)
                 added += 1
 
-                if feed.notificationsEnabled, !isFirstSync, notified < Self.maxNotificationsPerSync {
+                // User rules: mute, favorite, silence or force a notification.
+                let outcome = RuleEngine.evaluate(title: parsed.title, summary: parsed.summary, author: parsed.author, feedID: feed.id, rules: rules)
+                if outcome.markRead { article.isRead = true }
+                if outcome.favorite { article.isFavorite = true }
+
+                let wantsNotification = outcome.notify
+                    || (feed.notificationsEnabled && !outcome.silence && !outcome.markRead)
+
+                if wantsNotification, !isFirstSync, notified < Self.maxNotificationsPerSync {
                     notified += 1
                     await NotificationManager.shared.notify(article: article, feed: feed)
                 }
@@ -142,6 +157,11 @@ final class SyncManager {
 
             if added > 0 {
                 publishSnapshot(context: context)
+
+                // Feeds with offline reading get their new articles downloaded in full.
+                if OfflineFeeds.isEnabled(feed.id) {
+                    OfflineArchiver.shared.enqueue(articles: inserted)
+                }
             }
         } catch {
             print("Sync failed for \(feed.title): \(error.localizedDescription)")
@@ -158,7 +178,20 @@ final class SyncManager {
         }
         for article in newestFirst.dropFirst(Self.maxArticlesPerFeed)
         where article.isRead && !article.isFavorite {
+            ReaderStore.remove(article.id)
             context.delete(article)
+        }
+    }
+
+    // MARK: Dock badge
+
+    private func updateDockBadge(unreadCount: Int) {
+        let enabled = UserDefaults.standard.object(forKey: "showDockBadge") as? Bool ?? true
+        let tile    = NSApplication.shared.dockTile
+        if enabled && unreadCount > 0 {
+            tile.badgeLabel = unreadCount > 999 ? "999+" : String(unreadCount)
+        } else {
+            tile.badgeLabel = nil
         }
     }
 
@@ -179,5 +212,7 @@ final class SyncManager {
 
         WidgetSnapshotStore.save(snapshot)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshotStore.widgetKind)
+
+        updateDockBadge(unreadCount: unread.count)
     }
 }
