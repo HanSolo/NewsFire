@@ -22,7 +22,10 @@ struct NewsFireApp: App {
         }
         AppContainer.main = container
 
-        NotificationManager.shared.requestPermission()
+        // The notification permission is requested later, when the user first turns on
+        // notifications for a feed (see FeedSettingsView). Touching the shared instance
+        // here installs its delegate.
+        _ = NotificationManager.shared
         _ = NetworkMonitor.shared
 
         let context = container.mainContext

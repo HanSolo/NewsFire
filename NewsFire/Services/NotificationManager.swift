@@ -26,8 +26,18 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
 
-    func requestPermission() {
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await center.notificationSettings().authorizationStatus
+    }
+
+    /// Shows the system permission prompt if the user has not been asked yet,
+    /// and returns the resulting status.
+    @discardableResult
+    func requestPermissionIfNeeded() async -> UNAuthorizationStatus {
+        if await authorizationStatus() == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+        return await authorizationStatus()
     }
 
     private func registerCategories() {

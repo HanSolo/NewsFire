@@ -28,7 +28,7 @@ final class Feed {
     var articles: [Article] = []
 
     
-    init(title: String, feedURL: URL, siteURL: URL? = nil, notificationsEnabled: Bool = true, notificationSound: String? = nil, refreshInterval: TimeInterval = 900) {
+    init(title: String, feedURL: URL, siteURL: URL? = nil, notificationsEnabled: Bool = false, notificationSound: String? = nil, refreshInterval: TimeInterval = 900) {
         self.id                   = UUID()
         self.title                = title
         self.feedURL              = feedURL

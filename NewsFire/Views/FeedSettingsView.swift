@@ -8,11 +8,14 @@
 import Foundation
 import SwiftUI
 import SwiftData
+import AppKit
+import UserNotifications
 
 struct FeedSettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Bindable var feed: Feed
+    @State private var notificationStatus: UNAuthorizationStatus?
 
     private let soundChoices: [(label: String, value: String?)] = [
         ("Default", nil),
@@ -38,6 +41,25 @@ struct FeedSettingsView: View {
                 Section("Notifications") {
                     Toggle("Notify on new articles",
                            isOn: $feed.notificationsEnabled)
+                        .task {
+                            notificationStatus = await NotificationManager.shared.authorizationStatus()
+                        }
+                        .onChange(of: feed.notificationsEnabled) { _, enabled in
+                            guard enabled else { return }
+                            // macOS asks for permission the first time only.
+                            Task { notificationStatus = await NotificationManager.shared.requestPermissionIfNeeded() }
+                        }
+
+                    if feed.notificationsEnabled, notificationStatus == .denied {
+                        Text("Notifications for NewsFire are turned off in System Settings, so none will appear.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Open Notification Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
 
                     if feed.notificationsEnabled {
                         Picker("Sound", selection: $feed.notificationSound) {
