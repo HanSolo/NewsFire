@@ -13,6 +13,8 @@ import SwiftData
 struct ArticleDetailView: View {
     let article: Article
 
+    @Environment(\.modelContext) private var context
+
     @AppStorage("alwaysReader") private var alwaysReader : Bool    = false
 
     @State private var showingReader : Bool    = false
@@ -33,10 +35,28 @@ struct ArticleDetailView: View {
                 .padding(.bottom, 16)
         }
         .frame(minWidth: 420, minHeight: 300)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    toggleFavorite()
+                } label: {
+                    Label(article.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                          systemImage: article.isFavorite ? "star.fill" : "star")
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .foregroundStyle(article.isFavorite ? Color.yellow : Color.primary)
+                .help(article.isFavorite ? "Remove from Favorites (⇧⌘F)" : "Add to Favorites (⇧⌘F)")
+            }
+        }
         // Runs again for every newly selected article.
         .task(id: article.id) {
             await prepare()
         }
+    }
+
+    private func toggleFavorite() {
+        article.isFavorite.toggle()
+        try? context.save()
     }
 
     // MARK: Page
