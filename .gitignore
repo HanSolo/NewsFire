@@ -65,3 +65,4 @@ fastlane/screenshots/**/*.png
 fastlane/test_output
 =======
 >>>>>>> 81390f1 (Changes)
+/NewsFire.xcodeproj/project.xcproj
