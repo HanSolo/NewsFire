@@ -131,6 +131,7 @@ struct FeedSettingsView: View {
         OfflineFeeds.set(false, for: feed.id)
         context.delete(feed)
         try? context.save()
+        SyncManager.shared.publishSnapshot(context: context)
         dismiss()
     }
 }

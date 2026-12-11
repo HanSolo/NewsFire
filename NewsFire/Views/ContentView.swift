@@ -314,6 +314,8 @@ struct ContentView: View {
 
         context.delete(feed)
         try? context.save()
+        // The deleted feed's unread articles are gone: refresh Dock badge, widget and menu bar.
+        SyncManager.shared.publishSnapshot(context: context)
 
         // Reset any UI state that pointed at the deleted feed.
         switch selection {

@@ -7,6 +7,7 @@
 
 import SwiftUI
 import SwiftData
+import AppKit
 
 @main
 struct NewsFireApp: App {
@@ -48,6 +49,10 @@ struct NewsFireApp: App {
         WindowGroup(id: "main") {
             ContentView()
                 .frame(minWidth: 900, minHeight: 560)
+                // Safety net: recount the Dock badge and widget data whenever the app comes to the front.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    SyncManager.shared.publishSnapshot(context: container.mainContext)
+                }
                 // feed://example.com/rss and feeds:// links open the Add Feed sheet.
                 .onOpenURL { url in
                     let scheme = url.scheme?.lowercased() ?? ""
