@@ -43,7 +43,12 @@ enum DigestSettings {
     static func missingStep() -> String? {
         switch backend {
             case .apple:
-                if case .unavailable(let reason) = AIStatus.state { return reason }
+                if case .unavailable(let reason) = AIStatus.state {
+                    let alternative: String = AIStatus.isDownloading
+                        ? ""
+                        : " Or choose Ollama, Anthropic or OpenAI as the engine in Settings ▸ General."
+                    return reason + alternative
+                }
                 return nil
 
             case .ollama:
