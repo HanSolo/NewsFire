@@ -18,7 +18,7 @@ import SwiftData
 // Never edit a frozen copy.
 
 enum NewsFireSchemaV1: VersionedSchema {
-    nonisolated static let versionIdentifier = Schema.Version(1, 0, 0)
+    nonisolated static let versionIdentifier: Schema.Version = Schema.Version(1, 0, 0)
 
     nonisolated static var models: [any PersistentModel.Type] {
         [Feed.self, Article.self, Folder.self]
@@ -87,7 +87,7 @@ enum NewsFireSchemaV1: VersionedSchema {
 }
 
 enum NewsFireSchemaV2: VersionedSchema {
-    nonisolated static let versionIdentifier = Schema.Version(2, 0, 0)
+    nonisolated static let versionIdentifier: Schema.Version = Schema.Version(2, 0, 0)
 
     nonisolated static var models: [any PersistentModel.Type] {
         [Feed.self, Article.self, Folder.self]
@@ -109,7 +109,7 @@ enum NewsFireMigrationPlan: SchemaMigrationPlan {
 enum Storage {
     /// Must match the App Group configured in BOTH targets'
     /// Signing & Capabilities exactly.
-    static let appGroupID = "group.eu.hansolo.NewsFire"
+    static let appGroupID: String = "group.eu.hansolo.NewsFire"
 
     static var appGroupContainer: URL? {
         FileManager.default.containerURL(
@@ -122,7 +122,7 @@ enum Storage {
         if let container = appGroupContainer {
             url = container.appendingPathComponent("NewsFire.store")
         } else {
-            let base = FileManager.default
+            let base: URL = FileManager.default
                 .urls(for: .applicationSupportDirectory,
                       in: .userDomainMask)[0]
             url = base.appendingPathComponent("NewsFire", isDirectory: true)
@@ -135,7 +135,7 @@ enum Storage {
     }
 
     static func makeContainer() throws -> ModelContainer {
-        let config = ModelConfiguration(url: storeURL)
+        let config: ModelConfiguration = ModelConfiguration(url: storeURL)
         return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                   migrationPlan: NewsFireMigrationPlan.self,
                                   configurations: config)
@@ -148,15 +148,15 @@ enum Storage {
     /// fresh store is created at the normal location. If even that fails, the app
     /// runs from an in-memory store instead of crashing.
     static func makeFallbackContainer() -> ModelContainer {
-        let fm    = FileManager.default
-        let url   = storeURL
-        let stamp = ISO8601DateFormatter().string(from: .now)
+        let fm: FileManager = FileManager.default
+        let url: URL = storeURL
+        let stamp: String = ISO8601DateFormatter().string(from: .now)
             .replacingOccurrences(of: ":", with: "-")
 
         for suffix in ["", "-wal", "-shm"] {
-            let source = URL(fileURLWithPath: url.path + suffix)
+            let source: URL = URL(fileURLWithPath: url.path + suffix)
             guard fm.fileExists(atPath: source.path) else { continue }
-            let target = URL(fileURLWithPath: url.path + ".broken-\(stamp)" + suffix)
+            let target: URL = URL(fileURLWithPath: url.path + ".broken-\(stamp)" + suffix)
             try? fm.moveItem(at: source, to: target)
         }
 
@@ -165,7 +165,7 @@ enum Storage {
         }
 
         do {
-            let memory = ModelConfiguration(isStoredInMemoryOnly: true)
+            let memory: ModelConfiguration = ModelConfiguration(isStoredInMemoryOnly: true)
             return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                       configurations: memory)
         } catch {

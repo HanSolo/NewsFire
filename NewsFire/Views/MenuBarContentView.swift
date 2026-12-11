@@ -15,7 +15,7 @@ struct MenuBarContentView: View {
     @Query(MenuBarContentView.latestUnread) private var articles: [Article]
 
     private static var latestUnread: FetchDescriptor<Article> {
-        var descriptor = FetchDescriptor<Article>(
+        var descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(
             predicate: #Predicate { !$0.isRead },
             sortBy: [SortDescriptor(\Article.published, order: .reverse)])
         descriptor.fetchLimit = 10
@@ -44,7 +44,7 @@ struct MenuBarContentView: View {
         }
         Button("Refresh All") {
             Task {
-                let feeds = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
+                let feeds: [Feed] = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
                 await SyncManager.shared.syncAll(feeds: feeds, context: context)
             }
         }
@@ -64,7 +64,7 @@ struct MenuBarContentView: View {
 
     private func open(_ article: Article) {
         showMainWindow()
-        let id = article.id.uuidString
+        let id: String = article.id.uuidString
         // Give a freshly opened window a moment to set up before it is told what to show.
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)

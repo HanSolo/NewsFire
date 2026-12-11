@@ -50,6 +50,7 @@ struct RulesSettingsView: View {
                             }
                             .buttonStyle(.borderless)
                             .help("Delete rule")
+                            .accessibilityLabel("Delete rule")
                         }
                         .opacity(rule.isEnabled ? 1 : 0.5)
                     }
@@ -92,20 +93,20 @@ struct RulesSettingsView: View {
 
     private func title(for rule: Rule) -> String {
         if !rule.name.isEmpty { return rule.name }
-        let words = rule.termList.joined(separator: ", ")
+        let words: String = rule.termList.joined(separator: ", ")
         return words.isEmpty ? "Untitled rule" : words
     }
 
     private func summary(for rule: Rule) -> String {
-        let scope = rule.feedID.flatMap { id in feeds.first { $0.id == id }?.title } ?? "all feeds"
-        let words = rule.termList.joined(separator: rule.matchAll ? " + " : " | ")
+        let scope: String = rule.feedID.flatMap { id in feeds.first { $0.id == id }?.title } ?? "all feeds"
+        let words: String = rule.termList.joined(separator: rule.matchAll ? " + " : " | ")
         return "\(rule.action.shortLabel) · \(rule.field.label.lowercased()) contains \(words.isEmpty ? "…" : words) · \(scope)"
     }
 
     private func applyToExisting() {
         guard let articles = try? context.fetch(FetchDescriptor<Article>()) else { return }
 
-        var changed = 0
+        var changed: Int = 0
         for article in articles {
             guard let feedID = article.feed?.id else { continue }
             let outcome = RuleEngine.evaluate(title: article.title, summary: article.summary, author: article.author, feedID: feedID, rules: rules)

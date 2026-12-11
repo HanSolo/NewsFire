@@ -43,12 +43,12 @@ final class OPMLParser: NSObject, XMLParserDelegate {
     }
 
     func parse(data: Data) -> Bool {
-        let parser = XMLParser(data: data)
+        let parser: XMLParser = XMLParser(data: data)
         parser.delegate                      = self
         parser.shouldProcessNamespaces       = false
         parser.shouldResolveExternalEntities = false
 
-        let success = parser.parse()
+        let success: Bool = parser.parse()
         if !success && parseError == nil {
             parseError = parser.parserError
         }
@@ -67,21 +67,21 @@ final class OPMLParser: NSObject, XMLParserDelegate {
         guard localName(element) == "outline" else { return }
 
         // Prefer `title`, fall back to `text` (older OPML exports).
-        let title = (attributes["title"] ?? attributes["text"])?
+        let title: String? = (attributes["title"] ?? attributes["text"])?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let urlString = attributes["xmlUrl"], !urlString.isEmpty,
            let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
            url.scheme == "http" || url.scheme == "https" {
 
-            let siteURL = attributes["htmlUrl"]
+            let siteURL: URL? = attributes["htmlUrl"]
                             .flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
             currentGroup.feeds.append(OPMLFeed(title: title ?? url.host ?? urlString, feedURL: url, siteURL: siteURL))
             stack.append(.feed)
         } else {
             // An outline with no xmlUrl is a group/folder.
-            let group = OPMLGroupNode()
+            let group: OPMLGroupNode = OPMLGroupNode()
             group.name = title ?? "Group"
             currentGroup.subgroups.append(group)
             stack.append(.group(group))

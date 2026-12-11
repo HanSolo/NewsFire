@@ -11,9 +11,9 @@ import UserNotifications
 
 
 final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
-    static let shared = NotificationManager()
+    static let shared: NotificationManager = NotificationManager()
 
-    private let center = UNUserNotificationCenter.current()
+    private let center: UNUserNotificationCenter = UNUserNotificationCenter.current()
 
     /// Set once at launch; used to resolve articles when a notification action fires.
     var modelContext: ModelContext?
@@ -41,15 +41,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func registerCategories() {
-        let open     = UNNotificationAction(identifier: "OPEN", title: "Open", options: [.foreground])
-        let markRead = UNNotificationAction(identifier: "MARK_READ", title: "Mark as Read", options: [])
-        let category = UNNotificationCategory(identifier: "ARTICLE", actions: [open, markRead], intentIdentifiers: [], options: [])
+        let open: UNNotificationAction = UNNotificationAction(identifier: "OPEN", title: "Open", options: [.foreground])
+        let markRead: UNNotificationAction = UNNotificationAction(identifier: "MARK_READ", title: "Mark as Read", options: [])
+        let category: UNNotificationCategory = UNNotificationCategory(identifier: "ARTICLE", actions: [open, markRead], intentIdentifiers: [], options: [])
         center.setNotificationCategories([category])
     }
 
-    func notify(article: Article, feed: Feed) async {
-        let content = UNMutableNotificationContent()
-        content.title    = feed.title
+    func notify(article: Article, feed: Feed, topic: String? = nil) async {
+        let content: UNMutableNotificationContent = UNMutableNotificationContent()
+        content.title    = topic.map { "\($0) · \(feed.title)" } ?? feed.title
         content.subtitle = article.title
         content.body     = previewText(article)
         content.userInfo = [
@@ -64,7 +64,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         default  : content.sound = UNNotificationSound(named: UNNotificationSoundName(feed.notificationSound!))
         }
 
-        let request = UNNotificationRequest(identifier: "article-\(article.id.uuidString)", content: content, trigger: nil)   // deliver immediately
+        let request: UNNotificationRequest = UNNotificationRequest(identifier: "article-\(article.id.uuidString)", content: content, trigger: nil)   // deliver immediately
 
         try? await center.add(request)
     }
@@ -83,7 +83,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         defer { completionHandler() }
 
-        let userInfo = response.notification.request.content.userInfo
+        let userInfo: [AnyHashable: Any] = response.notification.request.content.userInfo
         guard let idString = userInfo["articleID"] as? String,
               let id       = UUID(uuidString: idString) else { return }
 
@@ -99,7 +99,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private func markRead(articleID: UUID) {
         guard let context = modelContext else { return }
 
-        var descriptor   = FetchDescriptor<Article>(predicate: #Predicate { $0.id == articleID })
+        var descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate { $0.id == articleID })
         descriptor.fetchLimit = 1
 
         guard let article = try? context.fetch(descriptor).first else { return }

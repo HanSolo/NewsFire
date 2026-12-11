@@ -14,18 +14,18 @@ nonisolated enum TopicExtractor {
         var counts: [String: (display: String, count: Int)] = [:]
 
         for title in titles where !title.isEmpty {
-            let tagger = NLTagger(tagSchemes: [.lexicalClass])
+            let tagger: NLTagger = NLTagger(tagSchemes: [.lexicalClass])
             tagger.string = title
 
             let options: NLTagger.Options = [.omitPunctuation, .omitWhitespace, .joinNames]
             tagger.enumerateTags(in: title.startIndex..<title.endIndex, unit: .word, scheme: .lexicalClass, options: options) { tag, range in
                 guard tag == .noun else { return true }
 
-                let word = String(title[range])
+                let word: String = String(title[range])
                 guard word.count >= 3, word.rangeOfCharacter(from: .letters) != nil else { return true }
 
-                let key   = word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-                var entry = counts[key] ?? (display: word, count: 0)
+                let key: String = word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                var entry: (display: String, count: Int) = counts[key] ?? (display: word, count: 0)
                 entry.count += 1
                 counts[key] = entry
                 return true

@@ -17,6 +17,7 @@ enum SidebarSelection: Hashable {
     case favorites
     case feed(UUID)
     case folder(UUID)
+    case topic(UUID)
 }
 
 struct ContentView: View {
@@ -36,6 +37,16 @@ struct ContentView: View {
     /// Groups are closed at every start; only the ones opened in this session are listed here.
     @State private var expandedFolderIDs   : Set<UUID>         = []
     @State private var searchText          : String            = ""
+    @State private var showingSyncProblems : Bool              = false
+    @State private var showingStaleFeeds   : Bool              = false
+
+    /// Followed topics, their editor and how many unread articles each has.
+    @State private var topics              : [FollowedTopic]   = TopicStore.load()
+    @State private var editingTopic        : FollowedTopic?
+    @State private var editingTopicIsNew   : Bool              = false
+    @State private var topicUnread         : [UUID: Int]       = [:]
+    @Query(filter: #Predicate<Article> { $0.isRead == false })
+    private var unreadArticles: [Article]
 
     private static let allowedImportTypes  : [UTType]          = {
         var types: [UTType] = [.xml, .text]
@@ -64,6 +75,9 @@ struct ContentView: View {
                                         },
                                         onExportOPML: {
                                             exportOPML()
+                                        },
+                                        onFollow: { article in
+                                            followStory(of: article)
                                         })
             .navigationTitle(listTitle)
             .navigationSplitViewColumnWidth(min: 340, ideal: 420, max: 560)
@@ -72,6 +86,19 @@ struct ContentView: View {
         }
         .sheet(item: $settingsFeed) { feed in
             FeedSettingsView(feed: feed)
+        }
+        .sheet(isPresented: $showingStaleFeeds) {
+            StaleFeedsView(feeds: staleFeeds) { (removed: [Feed]) in
+                for feed in removed { unsubscribe(feed) }
+            }
+        }
+        .sheet(item: $editingTopic) { topic in
+            TopicEditorView(topic: topic, feeds: feeds, isNew: editingTopicIsNew) { saved in
+                saveTopic(saved)
+            }
+        }
+        .task(id: TopicCountKey(unread: unreadArticles.count, topics: topics)) {
+            refreshTopicCounts()
         }
         .alert("New Group", isPresented: $showingNewFolder) {
             TextField("Group name", text: $folderNameDraft)
@@ -112,6 +139,8 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
                     .background(.bar)
+            } else if !failingFeeds.isEmpty || !staleFeeds.isEmpty {
+                syncProblemBar
             }
         }
         // Catch up as soon as the connection is back.
@@ -140,7 +169,7 @@ struct ContentView: View {
         guard let idString = note.userInfo?["articleID"] as? String,
               let id       = UUID(uuidString: idString) else { return }
 
-        var descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.id == id })
+        var descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
 
         guard let article = try? context.fetch(descriptor).first else { return }
@@ -193,6 +222,50 @@ struct ContentView: View {
                 .tag(SidebarSelection.favorites)
             }
 
+            Section {
+                ForEach(topics) { topic in
+                    Label {
+                        HStack {
+                            Text(topic.name).lineLimit(1)
+                            Spacer(minLength: 8)
+                            if topic.notify {
+                                Image(systemName: "bell.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityLabel("Notifications on")
+                            }
+                            CountBadge(count: topicUnread[topic.id] ?? 0)
+                        }
+                    } icon: {
+                        Image(systemName: "binoculars.fill").foregroundStyle(.purple)
+                    }
+                    .tag(SidebarSelection.topic(topic.id))
+                    .contextMenu {
+                        Button("Edit…") {
+                            editingTopicIsNew = false
+                            editingTopic      = topic
+                        }
+                        Button("Mark All as Read") { markTopicRead(topic) }
+                        Divider()
+                        Button("Stop Following", role: .destructive) { deleteTopic(topic) }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Topics")
+                    Spacer()
+                    Button {
+                        editingTopicIsNew = true
+                        editingTopic      = FollowedTopic()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Follow a topic")
+                    .accessibilityLabel("Follow a topic")
+                }
+            }
+
             Section("Groups") {
                 ForEach(folders) { folder in
                     folderRow(folder)
@@ -230,6 +303,7 @@ struct ContentView: View {
                         .frame(width: 14)   // fixed width keeps text aligned
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(expandedFolderIDs.contains(folder.id) ? "Collapse group" : "Expand group")
 
                 Text(folder.name)
                     .lineLimit(1)
@@ -245,7 +319,7 @@ struct ContentView: View {
         }
         .tag(SidebarSelection.folder(folder.id))
         .dropDestination(for: String.self) { droppedStrings, _ in
-            let ids = droppedStrings.compactMap { UUID(uuidString: $0) }
+            let ids: [UUID] = droppedStrings.compactMap { UUID(uuidString: $0) }
             moveFeeds(ids, to: folder)
             return !ids.isEmpty
         }
@@ -338,8 +412,140 @@ struct ContentView: View {
             case .favorites    : return "Favorites"
             case .feed(let id) : return feeds.first(where: { $0.id == id })?.title ?? "Feed"
             case .folder       : return "Group"
+            case .topic(let id): return topics.first(where: { $0.id == id })?.name ?? "Topic"
             case .none         : return "Items"
         }
+    }
+
+    // MARK: Feeds that can't be updated
+
+    /// Feeds that failed at least twice in a row; a single failure is often just a hiccup.
+    private var failingFeeds: [Feed] {
+        feeds.filter { (feed: Feed) -> Bool in
+            (SyncIssues.shared.issues[feed.id]?.failures ?? 0) >= 2
+        }
+    }
+
+    /// Feeds that have not worked for three days or more, offered for removal.
+    private var staleFeeds: [Feed] {
+        feeds.filter { (feed: Feed) -> Bool in SyncIssues.shared.isStale(feedID: feed.id) }
+    }
+
+    private var syncProblemBar: some View {
+        let failing: [Feed] = failingFeeds
+        let stale  : [Feed] = staleFeeds
+        return HStack(spacing: 10) {
+            if failing.isEmpty {
+                Label(stale.count == 1 ? "1 feed hasn't worked for days" : "\(stale.count) feeds haven't worked for days",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else {
+                Label(failing.count == 1 ? "1 feed couldn't be updated" : "\(failing.count) feeds couldn't be updated",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            if !stale.isEmpty {
+                Button("Review…") { showingStaleFeeds = true }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+
+            Button("Details") { showingSyncProblems = true }
+                .buttonStyle(.link)
+                .font(.caption)
+                .popover(isPresented: $showingSyncProblems, arrowEdge: .top) {
+                    syncProblemList(failing)
+                }
+
+            Button("Try Again") {
+                Task {
+                    for feed in failing { await SyncManager.shared.sync(feed: feed, context: context) }
+                }
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func syncProblemList(_ failing: [Feed]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(failing) { feed in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(feed.title).font(.body.weight(.semibold))
+                    Text(SyncIssues.shared.issues[feed.id]?.message ?? "")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let since = SyncIssues.shared.issues[feed.id]?.since {
+                        Text("Since \(since.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            Text("A feed address that no longer works can be changed or removed in its settings (right-click the feed).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(width: 340, alignment: .leading)
+    }
+
+    // MARK: Followed topics
+
+    private struct TopicCountKey: Hashable {
+        let unread : Int
+        let topics : [FollowedTopic]
+    }
+
+    private func refreshTopicCounts() {
+        var counts: [UUID: Int] = [:]
+        for topic in topics {
+            var count: Int = 0
+            for article in unreadArticles where TopicHaystacks.matches(topic, article: article) { count += 1 }
+            counts[topic.id] = count
+        }
+        topicUnread = counts
+    }
+
+    private func saveTopic(_ topic: FollowedTopic) {
+        if let index = topics.firstIndex(where: { $0.id == topic.id }) {
+            topics[index] = topic
+        } else {
+            topics.append(topic)
+        }
+        TopicStore.save(topics)
+        selection = .topic(topic.id)
+    }
+
+    private func deleteTopic(_ topic: FollowedTopic) {
+        topics.removeAll { $0.id == topic.id }
+        TopicStore.save(topics)
+        if selection == .topic(topic.id) { selection = .unread }
+    }
+
+    private func markTopicRead(_ topic: FollowedTopic) {
+        for article in unreadArticles where TopicHaystacks.matches(topic, article: article) {
+            article.isRead = true
+        }
+        try? context.save()
+        SyncManager.shared.publishSnapshot(context: context)
+    }
+
+    /// "Follow This Story…" in the article list: opens the editor with words taken from the headline.
+    private func followStory(of article: Article) {
+        let words: [String] = TopicSuggester.terms(from: article.title)
+        var topic: FollowedTopic = FollowedTopic()
+        topic.name     = words.prefix(3).joined(separator: " ")
+        topic.terms    = words.joined(separator: ", ")
+        topic.matchAll = words.count > 1
+        editingTopicIsNew = true
+        editingTopic      = topic
     }
     
     // MARK: OPML import
@@ -351,7 +557,7 @@ struct ContentView: View {
     private func importOPML(from url: URL) {
         // Sandboxed apps must begin accessing the security-scoped
         // resource before reading the picked file.
-        let accessed = url.startAccessingSecurityScopedResource()
+        let accessed: Bool = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
@@ -361,7 +567,7 @@ struct ContentView: View {
             return
         }
 
-        let parser = OPMLParser()
+        let parser: OPMLParser = OPMLParser()
         _ = parser.parse(data: data)
 
         guard countFeeds(in: parser.root) > 0 else {
@@ -373,9 +579,9 @@ struct ContentView: View {
             return
         }
 
-        var added   = 0
-        var skipped = 0
-        var known   = Set(feeds.map { $0.feedURL.absoluteString })
+        var added: Int = 0
+        var skipped: Int = 0
+        var known: Set<String> = Set(feeds.map { $0.feedURL.absoluteString })
 
         // Reuse groups that already exist (by name) instead of creating duplicates.
         var foldersByName: [String: Folder] = [:]
@@ -385,12 +591,12 @@ struct ContentView: View {
 
         func insert(node: OPMLGroupNode, into parentFolder: Folder?) {
             for feed in node.feeds {
-                let key = feed.feedURL.absoluteString
+                let key: String = feed.feedURL.absoluteString
                 guard !known.contains(key) else {
                     skipped += 1
                     continue
                 }
-                let newFeed = Feed(title: feed.title, feedURL: feed.feedURL, siteURL: feed.siteURL)
+                let newFeed: Feed = Feed(title: feed.title, feedURL: feed.feedURL, siteURL: feed.siteURL)
                 newFeed.folder = parentFolder
                 context.insert(newFeed)
                 known.insert(key)
@@ -404,7 +610,7 @@ struct ContentView: View {
                     if let existing = foldersByName[name] {
                         target = existing
                     } else {
-                        let folder = Folder(name: name)
+                        let folder: Folder = Folder(name: name)
                         context.insert(folder)
                         foldersByName[name] = folder
                         target = folder
@@ -427,7 +633,7 @@ struct ContentView: View {
 
         SyncManager.shared.publishSnapshot(context: context)
 
-        var summary = "Imported \(added) feed\(added == 1 ? "" : "s")."
+        var summary: String = "Imported \(added) feed\(added == 1 ? "" : "s")."
         if skipped > 0 {
             summary += " Skipped \(skipped) duplicate\(skipped == 1 ? "" : "s")."
         }
@@ -435,7 +641,7 @@ struct ContentView: View {
     }
     
     private func exportOPML() {
-        let success = OPMLExport.exportToDisk(folders: folders, feeds: feeds)
+        let success: Bool = OPMLExport.exportToDisk(folders: folders, feeds: feeds)
         if success {
             importMessage = "Subscriptions exported."
         }
@@ -476,7 +682,7 @@ struct ContentView: View {
     // MARK: Folder operations
 
     private func createFolder() {
-        let name = folderNameDraft.trimmingCharacters(in: .whitespaces)
+        let name: String = folderNameDraft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         context.insert(Folder(name: name))
         try? context.save()
@@ -484,7 +690,7 @@ struct ContentView: View {
 
     private func renameFolder() {
         guard let folder = renamingFolder else { return }
-        let name = folderNameDraft.trimmingCharacters(in: .whitespaces)
+        let name: String = folderNameDraft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         folder.name = name
         try? context.save()
@@ -526,10 +732,24 @@ struct FeedRow: View {
             Text(feed.title)
                 .lineLimit(1)
             Spacer(minLength: 8)
+            if let issue = SyncIssues.shared.issues[feed.id] {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .help("Couldn't update this feed: \(issue.message)")
+                    .accessibilityLabel("Couldn't update this feed: \(issue.message)")
+            } else if feed.feedURL.scheme?.lowercased() == "http" {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.yellow)
+                    .help("This feed uses an unencrypted http address, which macOS blocks. Open the feed's settings (right-click ▸ Settings…) to try the https address.")
+                    .accessibilityLabel("Unencrypted http address. Open the feed's settings to try https.")
+            }
             if feed.notificationsEnabled {
                 Image(systemName: "bell.fill")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Notifications on")
             }
             CountBadge(count: feed.unreadCount)
         }

@@ -12,21 +12,21 @@ import WidgetKit
 
 @MainActor
 final class SyncManager {
-    static let shared = SyncManager()
+    static let shared: SyncManager = SyncManager()
 
     /// Newest articles kept per feed. Older articles are pruned, but only if
     /// they are read and not marked as favorite.
-    private static let maxArticlesPerFeed     = 500
+    private static let maxArticlesPerFeed: Int = 500
     /// A burst of new articles must not turn into a wall of notifications.
-    private static let maxNotificationsPerSync = 5
+    private static let maxNotificationsPerSync: Int = 5
     /// How many feeds are fetched at the same time during "Sync all".
-    private static let syncBatchSize           = 8
+    private static let syncBatchSize: Int = 8
     /// Spreads out the first sync of many feeds at app launch.
     private static let staggerStep             : TimeInterval = 0.25
     private static let maxStagger              : TimeInterval = 30
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
-    private var inFlight = Set<UUID>()
+    private var inFlight: Set<UUID> = Set<UUID>()
 
     private init() {}
 
@@ -43,7 +43,7 @@ final class SyncManager {
                 if NetworkMonitor.shared.isOnline {
                     await self?.sync(feed: feed, context: context)
                 }
-                let nanoseconds = UInt64(max(feed.refreshInterval, 60) * 1_000_000_000)
+                let nanoseconds: UInt64 = UInt64(max(feed.refreshInterval, 60) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanoseconds)
             }
         }
@@ -52,14 +52,14 @@ final class SyncManager {
     /// Makes the set of monitoring tasks match the given feeds. Feeds that are
     /// already monitored are left alone, so adding one feed does not re-sync all others.
     func reconcile(feeds: [Feed], context: ModelContext) {
-        let ids = Set(feeds.map(\.id))
+        let ids: Set<UUID> = Set(feeds.map(\.id))
 
         for id in Array(tasks.keys) where !ids.contains(id) {
             stopMonitoring(feedID: id)
         }
 
         for (index, feed) in feeds.enumerated() where tasks[feed.id] == nil {
-            let delay = min(Double(index) * Self.staggerStep, Self.maxStagger)
+            let delay: Double = min(Double(index) * Self.staggerStep, Self.maxStagger)
             startMonitoring(feed: feed, context: context, initialDelay: delay)
         }
     }
@@ -75,9 +75,9 @@ final class SyncManager {
     }
 
     func syncAll(feeds: [Feed], context: ModelContext) async {
-        var start = 0
+        var start: Int = 0
         while start < feeds.count {
-            let batch = feeds[start..<min(start + Self.syncBatchSize, feeds.count)]
+            let batch: ArraySlice<Feed> = feeds[start..<min(start + Self.syncBatchSize, feeds.count)]
             await withTaskGroup(of: Void.self) { group in
                 for feed in batch {
                     group.addTask {
@@ -96,19 +96,21 @@ final class SyncManager {
         guard !inFlight.contains(feed.id) else { return }
         inFlight.insert(feed.id)
         defer { inFlight.remove(feed.id) }
+        let feedID: UUID = feed.id
 
         // The very first sync of a feed must not notify: every item looks "new".
-        let isFirstSync = feed.lastSync == nil
+        let isFirstSync: Bool = feed.lastSync == nil
         // Only ask for "304 Not Modified" if we actually hold articles for this feed.
-        let conditional = !isFirstSync && !feed.articles.isEmpty
+        let conditional: Bool = !isFirstSync && !feed.articles.isEmpty
 
         do {
-            let result = try await FeedService.fetchForSync(url: feed.feedURL, conditional: conditional)
+            let result: ParsedFeed? = try await FeedService.fetchForSync(url: feed.feedURL, conditional: conditional)
 
             // The feed may have been deleted while the request was in flight.
             guard feed.modelContext != nil else { return }
 
             feed.lastSync = .now
+            SyncIssues.shared.clear(feedID: feedID)
 
             guard let result else {
                 // 304 Not Modified — nothing to do.
@@ -124,7 +126,7 @@ final class SyncManager {
             feed.siteURL = result.siteURL ?? feed.siteURL
 
             // Articles stored before the app read pictures and video pages get them now.
-            let stored = Dictionary(feed.articles.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
+            let stored: [String: Article] = Dictionary(feed.articles.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
             for parsed in result.articles {
                 guard let old = stored[parsed.guid] else { continue }
                 if old.imageURL    == nil, let image   = parsed.imageURL    { old.imageURL    = image }
@@ -132,30 +134,42 @@ final class SyncManager {
                 if old.summary     == nil, let summary = parsed.summary     { old.summary     = summary }
             }
 
-            var known    = Set(feed.articles.map { $0.guid })
-            var added    = 0
-            var notified = 0
+            var known: Set<String> = Set(feed.articles.map { $0.guid })
+            var added: Int = 0
+            var notified: Int = 0
             var inserted : [Article] = []
-            let rules    = RuleStore.load()
+            let rules: [Rule] = RuleStore.load()
+            var notifyTopics: [FollowedTopic] = []
+            for topic in TopicStore.load() where topic.notify { notifyTopics.append(topic) }
 
             for parsed in result.articles where known.insert(parsed.guid).inserted {
-                let article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author, imageURL: parsed.imageURL)
+                let article: Article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author, imageURL: parsed.imageURL)
                 article.feed = feed
                 context.insert(article)
                 inserted.append(article)
                 added += 1
 
                 // User rules: mute, favorite, silence or force a notification.
-                let outcome = RuleEngine.evaluate(title: parsed.title, summary: parsed.summary, author: parsed.author, feedID: feed.id, rules: rules)
+                let outcome: RuleOutcome = RuleEngine.evaluate(title: parsed.title, summary: parsed.summary, author: parsed.author, feedID: feed.id, rules: rules)
                 if outcome.markRead { article.isRead = true }
                 if outcome.favorite { article.isFavorite = true }
 
-                let wantsNotification = outcome.notify
+                // A followed topic with notifications on: the first matching one names itself in the alert.
+                var topicName: String?
+                if !outcome.silence, !outcome.markRead {
+                    for topic in notifyTopics where TopicMatcher.matches(topic, title: parsed.title, summary: parsed.summary, feedID: feed.id) {
+                        topicName = topic.name
+                        break
+                    }
+                }
+
+                let wantsNotification: Bool = outcome.notify
+                    || topicName != nil
                     || (feed.notificationsEnabled && !outcome.silence && !outcome.markRead)
 
                 if wantsNotification, !isFirstSync, notified < Self.maxNotificationsPerSync {
                     notified += 1
-                    await NotificationManager.shared.notify(article: article, feed: feed)
+                    await NotificationManager.shared.notify(article: article, feed: feed, topic: topicName)
                 }
             }
 
@@ -174,6 +188,10 @@ final class SyncManager {
             }
         } catch {
             print("Sync failed for \(feed.title): \(error.localizedDescription)")
+            // Without a connection every feed fails; the "Offline" bar already says that.
+            if !(error is CancellationError), NetworkMonitor.shared.isOnline {
+                SyncIssues.shared.record(feedID: feedID, error: error)
+            }
         }
     }
 
@@ -182,7 +200,7 @@ final class SyncManager {
     private func prune(feed: Feed, context: ModelContext) {
         guard feed.articles.count > Self.maxArticlesPerFeed else { return }
 
-        let newestFirst = feed.articles.sorted {
+        let newestFirst: [Article] = feed.articles.sorted {
             ($0.published ?? .distantPast) > ($1.published ?? .distantPast)
         }
         for article in newestFirst.dropFirst(Self.maxArticlesPerFeed)
@@ -195,8 +213,8 @@ final class SyncManager {
     // MARK: Dock badge
 
     private func updateDockBadge(unreadCount: Int) {
-        let enabled = UserDefaults.standard.object(forKey: "showDockBadge") as? Bool ?? true
-        let tile    = NSApplication.shared.dockTile
+        let enabled: Bool = UserDefaults.standard.object(forKey: "showDockBadge") as? Bool ?? true
+        let tile: NSDockTile = NSApplication.shared.dockTile
         if enabled && unreadCount > 0 {
             tile.badgeLabel = unreadCount > 999 ? "999+" : String(unreadCount)
         } else {
@@ -207,13 +225,13 @@ final class SyncManager {
     // MARK: Widget snapshot
 
     func publishSnapshot(context: ModelContext) {
-        let descriptor = FetchDescriptor<Article>(
+        let descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(
             predicate: #Predicate { !$0.isRead },
             sortBy: [SortDescriptor(\Article.published, order: .reverse)])
 
-        let unread = (try? context.fetch(descriptor)) ?? []
+        let unread: [Article] = (try? context.fetch(descriptor)) ?? []
 
-        let snapshot = WidgetSnapshot(
+        let snapshot: WidgetSnapshot = WidgetSnapshot(
             generatedAt: .now,
             articles: unread.prefix(20).map { article in
                 WidgetArticle(id: article.id.uuidString, title: article.title, feedTitle: article.feed?.title ?? "", linkString: article.link?.absoluteString)

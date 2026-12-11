@@ -86,8 +86,8 @@ struct AddFeedView: View {
         isAdding = true
         Task {
             do {
-                let parsed = try await FeedService.fetch(url: url)
-                let feed   = Feed(title: parsed.title, feedURL: url, siteURL: parsed.siteURL)
+                let parsed: ParsedFeed = try await FeedService.fetch(url: url)
+                let feed: Feed = Feed(title: parsed.title, feedURL: url, siteURL: parsed.siteURL)
                 context.insert(feed)
                 try context.save()
 
@@ -104,7 +104,7 @@ struct AddFeedView: View {
     }
 
     private func normalizedURL() -> URL? {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed: String = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         // Accepts feed:// and feeds:// addresses as well and turns them into https.
         guard let raw     = URL(string: trimmed),
               let address = FeedURL.normalized(from: raw),
@@ -211,7 +211,7 @@ struct AddFeedView: View {
         discoveryTask?.cancel()
         discoveryTask = Task {
             do {
-                let results = try await FeedDiscovery.discover(from: url)
+                let results: [DiscoveredFeed] = try await FeedDiscovery.discover(from: url)
                 guard !Task.isCancelled else { return }
                 discoveredFeeds = results
                 // Pre-select everything found.
@@ -232,7 +232,7 @@ struct AddFeedView: View {
         where selectedDiscovered.contains(feed.id) {
             // The advertised title is often generic ("RSS"); use the URL as a
             // placeholder so the first sync replaces it with the real feed title.
-            let newFeed = Feed(title: feed.feedURL.absoluteString, feedURL: feed.feedURL)
+            let newFeed: Feed = Feed(title: feed.feedURL.absoluteString, feedURL: feed.feedURL)
             context.insert(newFeed)
         }
         try? context.save()

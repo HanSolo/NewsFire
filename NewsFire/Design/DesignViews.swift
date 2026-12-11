@@ -35,7 +35,7 @@ struct RemoteImage: View {
                     .strokeBorder(.primary.opacity(0.08))
             }
             .task(id: url) {
-                let pixels = Int(max(width, height) * 2)
+                let pixels: Int = Int(max(width, height) * 2)
                 if let hit = ImageCache.cached(url, maxPixel: pixels) {
                     image = hit
                     return
@@ -75,7 +75,7 @@ struct FeedIcon: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
         .task(id: site) {
-            let pixels = Int(size * 3)
+            let pixels: Int = Int(size * 3)
             if let hit = ImageCache.cached(site, maxPixel: pixels) {
                 image = hit
                 return
@@ -110,6 +110,7 @@ struct CountBadge: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(.quaternary, in: Capsule())
+                .accessibilityLabel("\(count) unread")
         }
     }
 }

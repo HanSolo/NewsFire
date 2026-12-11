@@ -37,14 +37,14 @@ nonisolated enum OllamaError: LocalizedError {
 }
 
 nonisolated enum OllamaClient {
-    static let defaultHost = "http://localhost:11434"
+    static let defaultHost: String = "http://localhost:11434"
 
     // MARK: Address handling
 
     /// Accepts "localhost", "192.168.1.20:11434" or a full URL. A missing scheme means http,
     /// and a missing port on http means Ollama's default port 11434.
     static func baseURL(_ raw: String) -> URL? {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text: String = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if !text.contains("://") { text = "http://" + text }
         while text.hasSuffix("/") { text.removeLast() }
@@ -69,7 +69,7 @@ nonisolated enum OllamaClient {
     // MARK: Requests
 
     private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration: URLSessionConfiguration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest  = 600     // the first request loads the model into memory
         configuration.timeoutIntervalForResource = 900
         configuration.waitsForConnectivity       = false
@@ -80,11 +80,11 @@ nonisolated enum OllamaClient {
     @concurrent
     static func listModels(host: String) async throws -> [String] {
         guard let base = baseURL(host) else { throw OllamaError.invalidAddress }
-        var request = URLRequest(url: base.appendingPathComponent("api/tags"))
+        var request: URLRequest = URLRequest(url: base.appendingPathComponent("api/tags"))
         request.timeoutInterval = 5
 
-        let data = try await send(request, host: host)
-        let tags = try JSONDecoder().decode(TagsResponse.self, from: data)
+        let data: Data = try await send(request, host: host)
+        let tags: TagsResponse = try JSONDecoder().decode(TagsResponse.self, from: data)
         return tags.models.map(\.name)
             .filter { !$0.localizedCaseInsensitiveContains("embed") }
             .sorted()
@@ -95,7 +95,7 @@ nonisolated enum OllamaClient {
     static func chat(host: String, model: String, system: String, prompt: String) async throws -> String {
         guard let base = baseURL(host) else { throw OllamaError.invalidAddress }
 
-        var request = URLRequest(url: base.appendingPathComponent("api/chat"))
+        var request: URLRequest = URLRequest(url: base.appendingPathComponent("api/chat"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(ChatRequest(
@@ -106,9 +106,9 @@ nonisolated enum OllamaClient {
             keep_alive: "10m"
         ))
 
-        let data     = try await send(request, host: host)
-        let response = try JSONDecoder().decode(ChatResponse.self, from: data)
-        let text     = (response.message?.content ?? "")
+        let data: Data = try await send(request, host: host)
+        let response: ChatResponse = try JSONDecoder().decode(ChatResponse.self, from: data)
+        let text: String = (response.message?.content ?? "")
             .replacingOccurrences(of: "<think>[\\s\\S]*?</think>", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 

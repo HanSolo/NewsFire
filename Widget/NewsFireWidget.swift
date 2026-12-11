@@ -149,10 +149,10 @@ struct HeadlineWidgetView: View {
 /// Outer flame, in the icon's 1024 x 1024 coordinate space.
 struct WidgetFlameOuterShape: Shape {
     func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 1024
-        let dx = rect.midX - 512 * s, dy = rect.midY - 512 * s
+        let s: CGFloat = min(rect.width, rect.height) / 1024
+        let dx: CGFloat = rect.midX - 512 * s, dy: CGFloat = rect.midY - 512 * s
         func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: dx + x * s, y: dy + y * s) }
-        var p = Path()
+        var p: Path = Path()
         p.move(to: P(520, 120))
         p.addCurve(to: P(744, 492), control1: P(548, 250), control2: P(700, 322))
         p.addCurve(to: P(512, 884), control1: P(786, 652), control2: P(700, 848))
@@ -168,10 +168,10 @@ struct WidgetFlameOuterShape: Shape {
 /// Inner (yellow) flame.
 struct WidgetFlameInnerShape: Shape {
     func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 1024
-        let dx = rect.midX - 512 * s, dy = rect.midY - 512 * s
+        let s: CGFloat = min(rect.width, rect.height) / 1024
+        let dx: CGFloat = rect.midX - 512 * s, dy: CGFloat = rect.midY - 512 * s
         func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: dx + x * s, y: dy + y * s) }
-        var p = Path()
+        var p: Path = Path()
         p.move(to: P(512, 428))
         p.addCurve(to: P(636, 664), control1: P(534, 508), control2: P(626, 548))
         p.addCurve(to: P(512, 838), control1: P(644, 760), control2: P(586, 826))

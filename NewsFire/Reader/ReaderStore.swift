@@ -11,9 +11,9 @@ import Foundation
 nonisolated enum ReaderStore {
 
     static var directory: URL {
-        let base = FileManager.default
+        let base: URL = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let url = base.appendingPathComponent("NewsFire", isDirectory: true)
+        let url: URL = base.appendingPathComponent("NewsFire", isDirectory: true)
             .appendingPathComponent("Reader", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -45,7 +45,7 @@ nonisolated enum ReaderStore {
 
     /// Deletes offline copies whose article no longer exists.
     static func removeOrphans(keeping ids: Set<UUID>) {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let files: [URL] = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "html" {
             if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !ids.contains(id) {
                 try? FileManager.default.removeItem(at: file)
@@ -55,7 +55,7 @@ nonisolated enum ReaderStore {
 
     static func totalBytes() -> Int64 {
         let keys: [URLResourceKey] = [.fileSizeKey]
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        let files: [URL] = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         return files.reduce(0) { sum, url in
             sum + Int64((try? url.resourceValues(forKeys: Set(keys)).fileSize) ?? 0)
         }
@@ -65,14 +65,14 @@ nonisolated enum ReaderStore {
 /// Which feeds download full articles for offline reading. Kept in UserDefaults
 /// so that it needs no change to the SwiftData schema.
 nonisolated enum OfflineFeeds {
-    private static let key = "offlineFeedIDs"
+    private static let key: String = "offlineFeedIDs"
 
     static func isEnabled(_ feedID: UUID) -> Bool {
         (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(feedID.uuidString)
     }
 
     static func set(_ enabled: Bool, for feedID: UUID) {
-        var ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        var ids: Set<String> = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         if enabled { ids.insert(feedID.uuidString) } else { ids.remove(feedID.uuidString) }
         UserDefaults.standard.set(Array(ids), forKey: key)
     }

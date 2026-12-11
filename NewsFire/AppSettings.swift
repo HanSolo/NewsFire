@@ -22,11 +22,11 @@ enum RowDisplay: String, CaseIterable, Identifiable {
 }
 
 enum AppSettings {
-    private static let rowDisplayKey = "rowDisplay"
+    private static let rowDisplayKey: String = "rowDisplay"
 
     static var rowDisplay: RowDisplay {
         get {
-            let raw = UserDefaults.standard.string(forKey: rowDisplayKey)
+            let raw: String? = UserDefaults.standard.string(forKey: rowDisplayKey)
             return raw.flatMap(RowDisplay.init(rawValue:)) ?? .detailed
         }
         set {

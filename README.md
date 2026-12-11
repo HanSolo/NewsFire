@@ -17,6 +17,7 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 
 **Staying on top of things**
 - Rules: mute, favorite or notify by words in the title, summary or author, optionally per feed
+- Topics: follow a story or subject by words, with its own sidebar entry and optional notifications
 - Notifications per feed, Dock badge and an optional menu bar item
 - Widget (small, medium, large) with your latest unread headlines
 - Shortcuts actions through App Intents
@@ -26,7 +27,13 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 **Digest**
 - "What's the news today": a briefing for all feeds, one group or one feed, for the last 24 hours, 3 days or 7 days
 - Engines: Apple Intelligence (on this Mac), Ollama (local or on your network), Anthropic, or any OpenAI-compatible server
-- Without an engine, the digest shows recurring topics and headlines grouped by feed
+- Top stories: articles about the same event are grouped, even across feeds, and ranked by how many sources reported them. With an engine ready, the model decides what belongs together; without one, matching words do
+- Storage: offline articles are limited (default 1 GB, changeable in Settings), pictures to 300 MB; sizes are shown in Settings
+- Keyboard: j and k move to the next and previous article (click the list first), ⇧⌘F stars the open article, ⌥⌘A opens Ask Your Feeds
+- Feeds that fail twice in a row are marked in the sidebar, with a bar at the bottom ("Details", "Try Again") and the reason in the feed's settings
+- "For you" in the digest: articles that match your followed topics or the words that stand out in your favorites (from about 8 starred articles), worked out on your Mac without AI; with an engine they also get room in the briefing
+- Ask Your Feeds (⌥⌘A, or the speech-bubble button): type a question; the model first reads the headlines of the last 7, 14 or 30 days to pick the relevant articles (in any language), then writes the answer from those articles only, with numbered citations that open the articles. Needs an engine; nothing is saved
+- Without an engine, the digest shows top stories (or recurring topics) and headlines grouped by feed
 - Read Aloud (optional, off by default): the system speech synthesizer reads the digest while you keep working. The voice follows the digest's language, and you can choose any installed voice and the speed. Everything stays on your Mac
 - Off by default. Cloud engines stay off until you add your own API key and confirm what is sent
 
@@ -55,6 +62,7 @@ If the widget does not show up in the widget gallery after a rebuild, run the ap
 | `NewsFire/Speech` | Read-aloud for the digest (system speech synthesizer) |
 | `NewsFire/Reader` | Reader View script, extraction and the offline store |
 | `NewsFire/Rules` | Rules for muting, favoriting and notifying |
+| `NewsFire/Topics` | Followed topics: matcher, store, editor |
 | `NewsFire/AI` | Digest engine and the Apple Intelligence, Ollama, Anthropic and OpenAI-compatible clients, Keychain access |
 | `NewsFire/Design` | Image and site icon cache, shared views, the flame mark |
 | `NewsFire/Shared` | Code shared with the widget (storage, widget snapshot) |

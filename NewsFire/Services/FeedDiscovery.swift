@@ -31,22 +31,22 @@ nonisolated enum FeedDiscoveryError: Error, LocalizedError {
 nonisolated enum FeedDiscovery {
 
     /// Common feed paths tried when the page has no <link rel="alternate"> tags.
-    private static let commonPaths = [
+    private static let commonPaths: [String] = [
         "/feed", "/rss", "/rss.xml", "/feed.xml",
         "/atom.xml", "/index.xml", "/feed.json",
     ]
 
-    private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+    private static let userAgent: String = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
 
     /// Only the start of a page is searched: the <link> tags live in the <head>.
-    private static let maxHTMLBytes = 1_000_000
+    private static let maxHTMLBytes: Int = 1_000_000
 
     @concurrent
     static func discover(from siteURL: URL) async throws -> [DiscoveredFeed] {
         // 1. Look for advertised feed links in the HTML head.
         var pageError: Error?
         do {
-            let advertised = try await advertisedFeeds(from: siteURL)
+            let advertised: [DiscoveredFeed] = try await advertisedFeeds(from: siteURL)
             if !advertised.isEmpty { return advertised }
         } catch is CancellationError {
             throw CancellationError()
@@ -57,7 +57,7 @@ nonisolated enum FeedDiscovery {
         }
 
         // 2. Fall back to probing common paths, all at once instead of one after the other.
-        let candidates = commonPaths.compactMap { candidate(for: siteURL, path: $0) }
+        let candidates: [URL] = commonPaths.compactMap { candidate(for: siteURL, path: $0) }
 
         var found: [Int: DiscoveredFeed] = [:]
         await withTaskGroup(of: (Int, DiscoveredFeed?).self) { group in
@@ -70,7 +70,7 @@ nonisolated enum FeedDiscovery {
         }
         try Task.checkCancellation()
 
-        let ordered = found.keys.sorted().compactMap { found[$0] }
+        let ordered: [DiscoveredFeed] = found.keys.sorted().compactMap { found[$0] }
         guard !ordered.isEmpty else {
             // If the page itself couldn't be loaded, say so instead of "nothing found".
             if let pageError { throw FeedDiscoveryError.fetchFailed(pageError) }
@@ -91,7 +91,7 @@ nonisolated enum FeedDiscovery {
 
     @concurrent
     private static func advertisedFeeds(from siteURL: URL) async throws -> [DiscoveredFeed] {
-        var request = URLRequest(url: siteURL)
+        var request: URLRequest = URLRequest(url: siteURL)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
 
@@ -101,9 +101,9 @@ nonisolated enum FeedDiscovery {
         }
 
         // Relative hrefs ("/index.xml") resolve against the final URL after redirects.
-        let baseURL = http.url ?? siteURL
+        let baseURL: URL = http.url ?? siteURL
 
-        let slice = data.prefix(maxHTMLBytes)
+        let slice: Data = data.prefix(maxHTMLBytes)
         guard var html = String(data: slice, encoding: .utf8) ?? String(data: slice, encoding: .isoLatin1) else {
             throw FeedDiscoveryError.fetchFailed(URLError(.cannotDecodeContentData))
         }
@@ -112,19 +112,19 @@ nonisolated enum FeedDiscovery {
         }
 
         // Extract every <link ...> tag, then pick the feed-ish ones.
-        let tagRegex = try NSRegularExpression(pattern: #"<link\b[^>]*>"#, options: .caseInsensitive)
-        let nsHTML   = html as NSString
-        let tags     = tagRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        let tagRegex: NSRegularExpression = try NSRegularExpression(pattern: #"<link\b[^>]*>"#, options: .caseInsensitive)
+        let nsHTML: NSString = html as NSString
+        let tags: [NSTextCheckingResult] = tagRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
 
         var results: [DiscoveredFeed] = []
-        var seen    = Set<URL>()
+        var seen: Set<URL> = Set<URL>()
 
         for match in tags {
-            let tag   = nsHTML.substring(with: match.range)
-            let attrs = parseAttributes(of: tag)
+            let tag: String = nsHTML.substring(with: match.range)
+            let attrs: [String: String] = parseAttributes(of: tag)
 
-            let rel  = attrs["rel"]?.lowercased()  ?? ""
-            let type = attrs["type"]?.lowercased() ?? ""
+            let rel: String = attrs["rel"]?.lowercased()  ?? ""
+            let type: String = attrs["type"]?.lowercased() ?? ""
             guard rel.contains("alternate"),
                   let href = attrs["href"], !href.isEmpty,
                   let url  = URL(string: href, relativeTo: baseURL)?.absoluteURL,
@@ -136,7 +136,7 @@ nonisolated enum FeedDiscovery {
             else if type.contains("json") { feedType = "json" }
             else { continue }   // skip non-feed alternates (search, etc.)
 
-            let title = attrs["title"].flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString
+            let title: String = attrs["title"].flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString
             results.append(DiscoveredFeed(feedURL: url, title: title, feedType: feedType))
         }
         return results
@@ -149,16 +149,16 @@ nonisolated enum FeedDiscovery {
             pattern: #"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#
         ) else { return [:] }
 
-        let nsTag   = tag as NSString
+        let nsTag: NSString = tag as NSString
         var attrs: [String: String] = [:]
 
         for match in regex.matches(in: tag, range: NSRange(location: 0, length: nsTag.length)) {
-            let name = nsTag.substring(with: match.range(at: 1)).lowercased()
+            let name: String = nsTag.substring(with: match.range(at: 1)).lowercased()
 
             // Exactly one of the groups 2…4 took part in the match; the others report NSNotFound.
-            var value = ""
+            var value: String = ""
             for group in 2...4 {
-                let range = match.range(at: group)
+                let range: NSRange = match.range(at: group)
                 if range.location != NSNotFound {
                     value = nsTag.substring(with: range)
                     break
@@ -185,7 +185,7 @@ nonisolated enum FeedDiscovery {
 
     @concurrent
     private static func probe(_ url: URL) async -> DiscoveredFeed? {
-        var request = URLRequest(url: url)
+        var request: URLRequest = URLRequest(url: url)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 10
 
@@ -196,8 +196,8 @@ nonisolated enum FeedDiscovery {
                   !data.isEmpty else { return nil }
 
             // Quick sanity check: does the body look like a feed?
-            let head          = String(decoding: data.prefix(2048), as: UTF8.self)
-            let looksLikeFeed = head.contains("<rss")
+            let head: String = String(decoding: data.prefix(2048), as: UTF8.self)
+            let looksLikeFeed: Bool = head.contains("<rss")
                 || head.contains("<feed")
                 || head.contains("\"items\"")
                 || head.contains("jsonfeed")

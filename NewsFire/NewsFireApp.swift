@@ -36,11 +36,12 @@ struct NewsFireApp: App {
             UserDefaults.standard.set(2, forKey: "feedParserVersion")
         }
 
-        let context = container.mainContext
+        let context: ModelContext = container.mainContext
         NotificationManager.shared.modelContext = context
         Task { @MainActor in
             SyncManager.shared.publishSnapshot(context: context)
-            Self.removeOrphanedOfflineCopies(context: context)
+            OfflineLimit.enforce(context: context)
+            OfflineArchiver.shared.onIdle = { OfflineLimit.enforce(context: context) }
         }
     }
 
@@ -55,7 +56,7 @@ struct NewsFireApp: App {
                 }
                 // feed://example.com/rss and feeds:// links open the Add Feed sheet.
                 .onOpenURL { url in
-                    let scheme = url.scheme?.lowercased() ?? ""
+                    let scheme: String = url.scheme?.lowercased() ?? ""
 
                     // newsfire://article/<id> comes from the widget and opens that article.
                     if scheme == "newsfire" {
@@ -87,6 +88,7 @@ struct NewsFireApp: App {
                     .keyboardShortcut("n", modifiers: .command)
             }
             DigestCommands()
+            HelpCommands()
         }
 
         WindowGroup("Digest", id: "digest", for: DigestScope.self) { $scope in
@@ -95,6 +97,13 @@ struct NewsFireApp: App {
         }
         .modelContainer(container)
         .defaultSize(width: 640, height: 640)
+
+        Window("Ask Your Feeds", id: "ask") {
+            AskView()
+                .modelContainer(container)
+        }
+        .modelContainer(container)
+        .defaultSize(width: 620, height: 640)
 
         Settings {
             SettingsView()
@@ -106,17 +115,5 @@ struct NewsFireApp: App {
                 .modelContainer(container)
         }
         .modelContainer(container)
-    }
-
-    /// Offline copies of articles that were deleted (unsubscribed feeds, pruning) are removed at launch.
-    @MainActor
-    private static func removeOrphanedOfflineCopies(context: ModelContext) {
-        var descriptor = FetchDescriptor<Article>()
-        descriptor.propertiesToFetch = [\Article.id]
-        guard let articles = try? context.fetch(descriptor) else { return }
-        let ids = Set(articles.map(\.id))
-        Task.detached {
-            ReaderStore.removeOrphans(keeping: ids)
-        }
     }
 }

@@ -12,11 +12,16 @@ enum DigestSettings {
     private static var defaults: UserDefaults { .standard }
 
     private static func text(_ key: String, fallback: String = "") -> String {
-        let value = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let value: String = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty ? fallback : value
     }
 
     static var isEnabled: Bool { defaults.bool(forKey: "aiSummariesEnabled") }
+
+    /// "For you" in the digest, based on favorites and followed topics. On unless switched off.
+    static var interestsEnabled: Bool {
+        (defaults.object(forKey: "digestInterests") as? Bool) ?? true
+    }
 
     static var backend: DigestBackend {
         DigestBackend(rawValue: defaults.string(forKey: "digestBackend") ?? "") ?? .apple
@@ -51,7 +56,7 @@ enum DigestSettings {
                 return nil
 
             case .openAI:
-                let host = text("openAIHost", fallback: OpenAIClient.defaultHost)
+                let host: String = text("openAIHost", fallback: OpenAIClient.defaultHost)
                 if text("openAIModel").isEmpty { return "Choose a model in Settings ▸ General." }
                 if OpenAIClient.isLocal(host)  { return nil }
                 if !defaults.bool(forKey: "openAIKeySaved") { return "Add your API key in Settings ▸ General." }

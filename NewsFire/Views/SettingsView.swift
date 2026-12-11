@@ -15,8 +15,10 @@ struct SettingsView: View {
     @AppStorage("showDockBadge")    private var showDockBadge    : Bool   = true
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra : Bool   = false
     @AppStorage("aiSummariesEnabled") private var aiSummariesEnabled : Bool = false
+    @AppStorage("digestInterests")    private var digestInterests    : Bool = true
     @AppStorage("digestBackend")      private var digestBackend      : String = DigestBackend.apple.rawValue
     @AppStorage("rowDisplay")       private var rowDisplayRaw    : String = RowDisplay.detailed.rawValue
+    @AppStorage("groupStories")     private var groupStories     : Bool   = false
 
     @AppStorage("readerFont")     private var readerFont     : String = "serif"
     @AppStorage("readerFontSize") private var readerFontSize : Double = 17
@@ -27,7 +29,41 @@ struct SettingsView: View {
     @AppStorage("speechRate")      private var speechRate      : Double = Double(AVSpeechUtteranceDefaultSpeechRate)
 
     @State private var offlineBytes : Int64 = 0
+    @State private var pictureBytes : Int64 = 0
+    @State private var databaseBytes: Int64 = 0
+    @AppStorage("offlineLimitMB") private var offlineLimitMB: Int = 1024
     @State private var aiState      : AIStatus.State = AIStatus.state
+
+    /// Says which kind of matching is active right now.
+    @ViewBuilder
+    private var storyMatchingStatus: some View {
+        if aiSummariesEnabled, DigestSettings.missingStep() == nil {
+            Label("Matching by meaning is on (the toolbar button shows sparkles).", systemImage: "sparkles")
+                .font(.caption)
+                .foregroundStyle(.green)
+        } else if aiSummariesEnabled, let step = DigestSettings.missingStep() {
+            Label("Matching by meaning isn't ready yet: \(step) Until then, only words are compared.", systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else {
+            Label("Only words are compared. Turn on \"Write briefings with AI\" in Summaries below to match by meaning.", systemImage: "textformat.abc")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Measures the three stores in the background.
+    private func refreshSizes() {
+        let store: URL = Storage.storeURL
+        Task {
+            let sizes: (Int64, Int64, Int64) = await Task.detached {
+                (ReaderStore.totalBytes(), ImageCache.totalBytes(), OfflineLimit.databaseBytes(at: store))
+            }.value
+            offlineBytes  = sizes.0
+            pictureBytes  = sizes.1
+            databaseBytes = sizes.2
+        }
+    }
 
     var body: some View {
         TabView {
@@ -102,6 +138,12 @@ struct SettingsView: View {
                         Text(display.label).tag(display.rawValue)
                     }
                 }
+
+                Toggle("Group articles about the same story (experimental)", isOn: $groupStories)
+                Text("Articles about the same event are shown as one row with \"+N more\". Opening that row marks the collapsed articles as read. Matching by words runs on your Mac and compares the words in titles and summaries. Matching by meaning, in any language, needs \"Write briefings with AI\" (see Summaries below) with an engine set up: that engine then decides which articles report the same event and receives headlines and short excerpts, like the digest.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                storyMatchingStatus
             }
 
             Section("macOS") {
@@ -113,6 +155,11 @@ struct SettingsView: View {
             }
 
             Section("Summaries") {
+                Toggle("Show \"For you\" in the digest", isOn: $digestInterests)
+                Text("Lists the articles that match the topics you follow and the words that stand out in your favorites (it needs about 8 starred articles for that). It is worked out on your Mac and works without AI. With a language model, such articles also get room in the briefing; only a plain marker is added to what is sent, never your topics or favorites.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 Toggle("Write briefings with AI", isOn: $aiSummariesEnabled)
                 Text("Writes a short briefing for all feeds or a single group (right-click a group ▸ Summarize…). Without it, digests are a list of recurring topics and headlines.")
                     .font(.caption)
@@ -166,22 +213,53 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Offline") {
+            Section("Offline and storage") {
                 LabeledContent("Offline articles use",
                                value: ByteCountFormatter.string(fromByteCount: offlineBytes, countStyle: .file))
+                Picker("Keep offline articles up to", selection: $offlineLimitMB) {
+                    ForEach(OfflineLimit.choices, id: \.megabytes) { choice in
+                        Text(choice.label).tag(choice.megabytes)
+                    }
+                }
+                .onChange(of: offlineLimitMB) { _, _ in
+                    OfflineLimit.enforce(context: context, force: true)
+                    refreshSizes()
+                }
                 Button("Remove All Offline Copies", role: .destructive) {
                     ReaderStore.removeAll()
                     offlineBytes = 0
                 }
                 .disabled(offlineBytes == 0)
-                Text("Turn on offline reading per feed in the feed's settings.")
+                Text("Turn on offline reading per feed in the feed's settings. When the limit is reached, copies of read articles are removed first, the oldest first; favorites are kept longest. A removed copy is downloaded again when you open the article online.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                LabeledContent("Pictures use",
+                               value: ByteCountFormatter.string(fromByteCount: pictureBytes, countStyle: .file))
+                Button("Remove Cached Pictures") {
+                    ImageCache.removeAll()
+                    pictureBytes = 0
+                }
+                .disabled(pictureBytes == 0)
+                Text("Thumbnails and feed icons are kept up to 300 MB; the oldest are removed first and downloaded again when needed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                LabeledContent("Article database uses",
+                               value: ByteCountFormatter.string(fromByteCount: databaseBytes, countStyle: .file))
+                Text("Each feed keeps its newest 500 articles; older ones are removed once they are read, unless they are favorites.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("About") {
+                Link("Privacy Policy", destination: AppLinks.privacyEnglish)
+                Link("Datenschutzerklärung", destination: AppLinks.privacyGerman)
             }
         }
         .formStyle(.grouped)
         .task {
-            offlineBytes = await Task.detached { ReaderStore.totalBytes() }.value
+            refreshSizes()
         }
         // Re-check availability while the window is open, so the section updates
         // by itself once the model has finished downloading.
@@ -262,7 +340,7 @@ private struct OllamaSettings: View {
     private func refresh() async {
         status = .checking
         do {
-            let names = try await OllamaClient.listModels(host: host)
+            let names: [String] = try await OllamaClient.listModels(host: host)
             installed = names
             status    = .ready(names.count)
             if model.isEmpty, let first = names.first { model = first }
@@ -321,7 +399,7 @@ private struct CloudSettings: View {
     }
 
     private var modelChoices: [String] {
-        let current = model.wrappedValue
+        let current: String = model.wrappedValue
         return current.isEmpty || installed.contains(current) ? installed : installed + [current]
     }
 
@@ -404,7 +482,7 @@ private struct CloudSettings: View {
     }
 
     private func saveKey() {
-        let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: String = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard KeychainStore.write(key, account: keyAccount) else { keyFailed = true; return }
         keyFailed = false
         keyDraft  = ""
@@ -425,7 +503,7 @@ private struct CloudSettings: View {
         }
         status = .checking
         do {
-            let names = provider == .anthropic
+            let names: [String] = provider == .anthropic
                 ? try await AnthropicClient.listModels()
                 : try await OpenAIClient.listModels(host: openAIHost)
             installed = names

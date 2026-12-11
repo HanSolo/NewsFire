@@ -87,7 +87,7 @@ nonisolated struct RuleOutcome {
 }
 
 nonisolated enum RuleStore {
-    private static let key = "articleRules"
+    private static let key: String = "articleRules"
 
     static func load() -> [Rule] {
         guard let data  = UserDefaults.standard.data(forKey: key),
@@ -104,7 +104,7 @@ nonisolated enum RuleStore {
 nonisolated enum RuleEngine {
 
     static func evaluate(title: String, summary: String?, author: String?, feedID: UUID, rules: [Rule]) -> RuleOutcome {
-        var outcome = RuleOutcome()
+        var outcome: RuleOutcome = RuleOutcome()
         guard !rules.isEmpty else { return outcome }
 
         // Prepared lazily: the summary is HTML and only needed by some rules.
@@ -115,7 +115,7 @@ nonisolated enum RuleEngine {
         for rule in rules where rule.isEnabled {
             if let only = rule.feedID, only != feedID { continue }
 
-            let terms = rule.termList.map(fold)
+            let terms: [String] = rule.termList.map(fold)
             guard !terms.isEmpty else { continue }
 
             let haystack: String
@@ -132,7 +132,7 @@ nonisolated enum RuleEngine {
                     haystack = foldedAuthor!
             }
 
-            let matches = rule.matchAll
+            let matches: Bool = rule.matchAll
                 ? terms.allSatisfy { haystack.contains($0) }
                 : terms.contains   { haystack.contains($0) }
             guard matches else { continue }

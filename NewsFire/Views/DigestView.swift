@@ -20,11 +20,11 @@ struct DigestView: View {
     @AppStorage("speechEnabled")      private var speechEnabled : Bool = false
 
     @State private var scope : DigestScope
-    @State private var model = DigestModel()
-    @State private var speaker = DigestSpeaker()
+    @State private var model: DigestModel = DigestModel()
+    @State private var speaker: DigestSpeaker = DigestSpeaker()
 
     /// Bumped whenever a setting changes, so the engine is looked up again while this window is open.
-    @State private var settingsRevision = 0
+    @State private var settingsRevision: Int = 0
 
     init(scope: DigestScope) {
         _scope = State(initialValue: scope)
@@ -224,7 +224,13 @@ struct DigestView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !result.topics.isEmpty {
+            if !result.forYou.isEmpty {
+                forYouSection(result)
+            }
+
+            if !result.stories.isEmpty {
+                topStories(result)
+            } else if !result.topics.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Recurring topics").font(.headline)
                     FlowText(items: result.topics)
@@ -235,14 +241,82 @@ struct DigestView: View {
         }
     }
 
+    private func forYouSection(_ result: DigestResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("For you", systemImage: "star.circle").font(.headline)
+
+            ForEach(result.forYou) { pick in
+                VStack(alignment: .leading, spacing: 2) {
+                    Button {
+                        open(pick.item)
+                    } label: {
+                        Text(pick.item.title)
+                            .font(.body.weight(.semibold))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.link)
+
+                    Text("\(pick.item.feedTitle) · \(pick.reason)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func topStories(_ result: DigestResult) -> some View {
+        let shown: [DigestStory] = Array(result.stories.prefix(10))
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Top stories").font(.headline)
+
+            ForEach(shown) { story in
+                VStack(alignment: .leading, spacing: 3) {
+                    Button {
+                        open(story.lead)
+                    } label: {
+                        Text(story.lead.title)
+                            .font(.body.weight(.semibold))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.link)
+
+                    Text("\(story.items.count) articles · \(story.sourceCount) source\(story.sourceCount == 1 ? "" : "s")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(story.items.dropFirst().prefix(4)) { item in
+                        Button {
+                            open(item)
+                        } label: {
+                            Text("\(item.feedTitle): \(item.title)")
+                                .font(.callout)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.link)
+                        .foregroundStyle(.secondary)
+                    }
+                    if story.items.count > 5 {
+                        Text("+\(story.items.count - 5) more")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
     private var aiHint: String {
         _ = settingsRevision
         return DigestSettings.hint()
     }
 
     private func sources(_ result: DigestResult) -> some View {
-        let grouped = Dictionary(grouping: result.items, by: \.feedID)
-        let order   = result.items.reduce(into: [UUID]()) { if !$0.contains($1.feedID) { $0.append($1.feedID) } }
+        let grouped: [UUID: [DigestItem]] = Dictionary(grouping: result.items, by: \.feedID)
+        let order: [UUID] = result.items.reduce(into: [UUID]()) { if !$0.contains($1.feedID) { $0.append($1.feedID) } }
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("\(result.items.count) article\(result.items.count == 1 ? "" : "s")")
@@ -281,7 +355,7 @@ struct DigestView: View {
         if !NSApplication.shared.windows.contains(where: { $0.isVisible && $0.canBecomeMain && $0.title != "Digest" }) {
             openWindow(id: "main")
         }
-        let id = item.id.uuidString
+        let id: String = item.id.uuidString
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
             NotificationCenter.default.post(name: .openArticleRequested, object: nil, userInfo: ["articleID": id])
@@ -313,6 +387,11 @@ struct DigestCommands: Commands {
                 openWindow(id: "digest", value: DigestScope.all)
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
+
+            Button("Ask Your Feeds…") {
+                openWindow(id: "ask")
+            }
+            .keyboardShortcut("a", modifiers: [.command, .option])
         }
     }
 }

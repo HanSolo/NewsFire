@@ -11,7 +11,7 @@ import SwiftData
 
 struct AddFeedIntent: AppIntent {
     nonisolated static let title: LocalizedStringResource = "Add Feed"
-    nonisolated static let description = IntentDescription("Subscribe to an RSS, Atom or JSON feed in NewsFire.")
+    nonisolated static let description: IntentDescription = IntentDescription("Subscribe to an RSS, Atom or JSON feed in NewsFire.")
     nonisolated static let openAppWhenRun: Bool = true
 
     @Parameter(title: "Feed URL")
@@ -19,7 +19,7 @@ struct AddFeedIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let address = url.absoluteString
+        let address: String = url.absoluteString
         // Let the window come up first, then open the Add Feed sheet with the address filled in.
         try? await Task.sleep(nanoseconds: 800_000_000)
         NotificationCenter.default.post(name: .addFeedRequested, object: nil, userInfo: ["url": address])
@@ -29,13 +29,13 @@ struct AddFeedIntent: AppIntent {
 
 struct UnreadCountIntent: AppIntent {
     nonisolated static let title: LocalizedStringResource = "Get Unread Count"
-    nonisolated static let description = IntentDescription("Returns how many articles are unread in NewsFire.")
+    nonisolated static let description: IntentDescription = IntentDescription("Returns how many articles are unread in NewsFire.")
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
-        var count = 0
+        var count: Int = 0
         if let container = AppContainer.main {
-            let descriptor = FetchDescriptor<Article>(predicate: #Predicate { !$0.isRead })
+            let descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate { !$0.isRead })
             count = (try? container.mainContext.fetchCount(descriptor)) ?? 0
         }
         return .result(value: count, dialog: "You have \(count) unread articles.")
@@ -44,15 +44,15 @@ struct UnreadCountIntent: AppIntent {
 
 struct RefreshFeedsIntent: AppIntent {
     nonisolated static let title: LocalizedStringResource = "Refresh All Feeds"
-    nonisolated static let description = IntentDescription("Checks all feeds for new articles.")
+    nonisolated static let description: IntentDescription = IntentDescription("Checks all feeds for new articles.")
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard let container = AppContainer.main else {
             return .result(dialog: "NewsFire is not ready yet.")
         }
-        let context = container.mainContext
-        let feeds   = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
+        let context: ModelContext = container.mainContext
+        let feeds: [Feed] = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
         await SyncManager.shared.syncAll(feeds: feeds, context: context)
         return .result(dialog: "Refreshed \(feeds.count) feeds.")
     }

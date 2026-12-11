@@ -29,7 +29,7 @@ struct WidgetArticle: Codable, Identifiable, Hashable {
 enum WidgetSnapshotStore {
     /// Single source of truth for the widget kind. The widget declaration and
     /// `WidgetCenter.reloadTimelines(ofKind:)` must use the same string.
-    static let widgetKind = "NewsFireWidget.v2"
+    static let widgetKind: String = "NewsFireWidget.v2"
 
     private static var fileURL: URL? {
         Storage.appGroupContainer?
@@ -52,7 +52,7 @@ enum WidgetSnapshotStore {
             NSLog("NewsFire widget snapshot NOT saved: App Group container is not available")
             return
         }
-        let encoder = JSONEncoder()
+        let encoder: JSONEncoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         
         guard let data = try? encoder.encode(snapshot) else { return }
@@ -62,7 +62,7 @@ enum WidgetSnapshotStore {
     static func load() -> WidgetSnapshot? {
         guard let fileURL,
               let data = try? Data(contentsOf: fileURL) else { return nil }
-        let decoder = JSONDecoder()
+        let decoder: JSONDecoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(WidgetSnapshot.self, from: data)
     }

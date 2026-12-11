@@ -101,8 +101,8 @@ struct SuggestedFeedsView: View {
             var failed: [String] = []
             for item in SuggestedFeed.all where selection.contains(item.id) {
                 do {
-                    let parsed = try await FeedService.fetch(url: item.url)
-                    let feed   = Feed(title: parsed.title, feedURL: item.url, siteURL: parsed.siteURL)
+                    let parsed: ParsedFeed = try await FeedService.fetch(url: item.url)
+                    let feed: Feed = Feed(title: parsed.title, feedURL: item.url, siteURL: parsed.siteURL)
                     context.insert(feed)
                     try context.save()
                     // Monitoring is started by ContentView once the feed list changes.

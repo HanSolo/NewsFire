@@ -37,8 +37,8 @@ struct HeadlineProvider: TimelineProvider {
 
     func getTimeline(in context: Context,
                      completion: @escaping (Timeline<HeadlineEntry>) -> Void) {
-        let entry = makeEntry()
-        let nextRefresh = Date().addingTimeInterval(15 * 60)
+        let entry: HeadlineEntry = makeEntry()
+        let nextRefresh: Date = Date().addingTimeInterval(15 * 60)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 

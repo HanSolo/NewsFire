@@ -125,12 +125,15 @@ nonisolated struct DigestItem: Identifiable, Hashable {
     let feedTitle : String
     let published : Date?
     let snippet   : String
+    let link      : URL?
 }
 
 nonisolated struct DigestResult {
     var summary     : String?
     var notice      : String?
     var topics      : [String]
+    var stories     : [DigestStory]
+    var forYou      : [InterestPick]
     var items       : [DigestItem]
     var usedAI      : Bool
     var engine      : DigestEngineChoice?
@@ -147,17 +150,18 @@ final class DigestModel {
     private(set) var phase     : String = ""
 
     @ObservationIgnored private var cache: [String: DigestResult] = [:]
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var generation: Int = 0
 
     /// How long a cached digest stays valid.
     private static let cacheLifetime : TimeInterval = 30 * 60
 
     func load(scope: DigestScope, period: DigestPeriod, scopeName: String, engine: DigestEngineChoice?, context: ModelContext, force: Bool) async {
         generation += 1
-        let myGeneration = generation
+        let myGeneration: Int = generation
 
-        let items = gather(scope: scope, period: period, context: context)
-        let key   = "\(scope)|\(period.rawValue)|\(engine.map { "\($0)" } ?? "none")|\(items.count)|\(items.first?.id.uuidString ?? "-")"
+        let items: [DigestItem] = gather(scope: scope, period: period, context: context)
+        let profile: InterestProfile = DigestSettings.interestsEnabled ? InterestProfile.build(context: context) : InterestProfile()
+        let key: String = "\(scope)|\(period.rawValue)|\(engine.map { "\($0)" } ?? "none")|\(items.count)|\(items.first?.id.uuidString ?? "-")|\(profile.fingerprint)"
 
         if !force, let cached = cache[key], Date.now.timeIntervalSince(cached.generatedAt) < Self.cacheLifetime {
             result    = cached
@@ -169,18 +173,34 @@ final class DigestModel {
         phase     = "Looking at \(items.count) article\(items.count == 1 ? "" : "s")…"
         defer { if myGeneration == generation { isWorking = false } }
 
-        let topics = TopicExtractor.topTopics(from: items.map(\.title))
+        let topics: [String] = TopicExtractor.topTopics(from: items.map(\.title))
         var summary: String?
         var notice : String?
 
+        // Stories: with an engine ready, the language model first decides which articles belong
+        // together (only new articles are checked; earlier decisions are kept).
+        var decided: [UUID: UUID] = [:]
+        if engine != nil, !items.isEmpty {
+            phase = "Grouping stories…"
+            await AIStoryStore.shared.catchUp()
+            guard myGeneration == generation, !Task.isCancelled else { return }
+            decided = AIStoryStore.shared.assignments
+        }
+        let built: DigestStoryResult = DigestStories.build(items: items, decided: decided)
+
+        // What matters to you: computed on this Mac; the model only learns which items to give room.
+        let forYou: [InterestPick] = profile.picks(from: built.entries, storySources: built.sources, limit: 8)
+        var interestIDs: Set<UUID> = Set<UUID>()
+        for pick in forYou { interestIDs.insert(pick.id) }
+
         if let engine, !items.isEmpty {
-            (summary, notice) = await summarize(items: items, scopeName: scopeName, period: period, engine: engine, myGeneration: myGeneration)
+            (summary, notice) = await summarize(items: built.entries, sources: built.sources, interest: interestIDs, scopeName: scopeName, period: period, engine: engine, myGeneration: myGeneration)
         }
 
         // A newer request replaced this one (scope or period changed meanwhile).
         guard myGeneration == generation, !Task.isCancelled else { return }
 
-        let finished = DigestResult(summary: summary, notice: notice, topics: topics, items: items, usedAI: summary != nil, engine: summary != nil ? engine : nil, generatedAt: .now)
+        let finished: DigestResult = DigestResult(summary: summary, notice: notice, topics: topics, stories: built.stories, forYou: forYou, items: items, usedAI: summary != nil, engine: summary != nil ? engine : nil, generatedAt: .now)
         cache[key] = finished
         result     = finished
     }
@@ -188,11 +208,11 @@ final class DigestModel {
     // MARK: Gathering
 
     private func gather(scope: DigestScope, period: DigestPeriod, context: ModelContext) -> [DigestItem] {
-        let cutoff = Date.now.addingTimeInterval(-period.hours * 3600)
+        let cutoff: Date = Date.now.addingTimeInterval(-period.hours * 3600)
 
-        var descriptor = FetchDescriptor<Article>(sortBy: [SortDescriptor(\Article.published, order: .reverse)])
+        var descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(sortBy: [SortDescriptor(\Article.published, order: .reverse)])
         descriptor.fetchLimit = 800
-        let articles = (try? context.fetch(descriptor)) ?? []
+        let articles: [Article] = (try? context.fetch(descriptor)) ?? []
 
         var items: [DigestItem] = []
         for article in articles {
@@ -207,20 +227,20 @@ final class DigestModel {
                     guard feed.id == id else { continue }
             }
 
-            items.append(DigestItem(id: article.id, title: article.title, feedID: feed.id, feedTitle: feed.title, published: published, snippet: HTMLText.plain(article.summary ?? article.contentHTML ?? "", limit: 140)))
+            items.append(DigestItem(id: article.id, title: article.title, feedID: feed.id, feedTitle: feed.title, published: published, snippet: HTMLText.plain(article.summary ?? article.contentHTML ?? "", limit: 140), link: article.link))
         }
         return items
     }
 
     // MARK: Summarizing (Apple Intelligence or Ollama)
 
-    private func summarize(items: [DigestItem], scopeName: String, period: DigestPeriod, engine: DigestEngineChoice, myGeneration: Int) async -> (String?, String?) {
+    private func summarize(items: [DigestItem], sources: [UUID: Int], interest: Set<UUID>, scopeName: String, period: DigestPeriod, engine: DigestEngineChoice, myGeneration: Int) async -> (String?, String?) {
         let language: String
         let generate: (String, String) async throws -> String
 
         switch engine {
             case .apple:
-                let model = SystemLanguageModel.default
+                let model: SystemLanguageModel = SystemLanguageModel.default
                 guard model.isAvailable else {
                     return (nil, "Apple Intelligence isn't available right now.")
                 }
@@ -240,31 +260,53 @@ final class DigestModel {
                 generate = { try await OpenAIClient.chat(host: host, model: name, system: $0, prompt: $1) }
         }
 
-        let instructions = """
+        let instructions: String = """
         You write short news briefings for the reader of a news reader app. \
         Use only the facts in the text you are given and never invent details. \
         Write in \(language). Plain text only: no markdown, no headings, no emoji. \
-        Every point is one line that starts with "• ".
+        Every point is one line that starts with "• ". \
+        An item may start with a number in parentheses, such as "(5 sources)": several publications \
+        reported it, so it is probably one of the main stories. Mention such items first. \
+        An item marked "[for you]" matches the reader's interests: give it room in the briefing, but never mention the marker.
         """
 
-        let picked = Self.diversified(items, limit: engine.maxItems)
-        let lines  = picked.map { item -> String in
-            let title = String(item.title.prefix(140))
-            return item.snippet.isEmpty ? "- \(title)" : "- \(title) — \(item.snippet)"
+        // Stories reported by several sources come first; the rest is spread over the feeds.
+        var storyItems : [DigestItem] = []
+        var otherItems : [DigestItem] = []
+        var likedItems : [DigestItem] = []
+        for item in items {
+            if sources[item.id] != nil          { storyItems.append(item) }
+            else if interest.contains(item.id)  { likedItems.append(item) }
+            else                                { otherItems.append(item) }
+        }
+        storyItems.sort { (lhs: DigestItem, rhs: DigestItem) -> Bool in
+            (sources[lhs.id] ?? 0) > (sources[rhs.id] ?? 0)
+        }
+        let storyLimit : Int = min(storyItems.count, engine.maxItems / 2)
+        var picked     : [DigestItem] = Array(storyItems.prefix(storyLimit))
+        picked.append(contentsOf: likedItems)
+        picked.append(contentsOf: Self.diversified(otherItems, limit: max(engine.maxItems - picked.count, 0)))
+
+        var lines: [String] = []
+        for item in picked {
+            let title  : String = String(item.title.prefix(140))
+            var marker : String = sources[item.id].map { "(\($0) sources) " } ?? ""
+            if interest.contains(item.id) { marker += "[for you] " }
+            lines.append(item.snippet.isEmpty ? "- \(marker)\(title)" : "- \(marker)\(title) — \(item.snippet)")
         }
 
         // Step 1: summarize batches of headlines.
-        let batches = Self.chunk(lines, budget: engine.chunkBudget)
+        let batches: [[String]] = Self.chunk(lines, budget: engine.chunkBudget)
         var partials: [String] = []
-        var filtered = 0
-        var failed   = 0
+        var filtered: Int = 0
+        var failed: Int = 0
         var lastProblem: String?
 
         for (index, batch) in batches.enumerated() {
             guard myGeneration == generation, !Task.isCancelled else { return (nil, nil) }
             phase = batches.count == 1 ? "Writing the briefing…" : "Reading stories (\(index + 1) of \(batches.count))…"
 
-            let prompt = """
+            let prompt: String = """
             Below are headlines with short descriptions from \(scopeName), \(period.phrase). \
             Write a briefing of at most 4 points covering the main stories. Merge items about the same story.
 
@@ -300,8 +342,8 @@ final class DigestModel {
 
         // Step 2: merge partial briefings until one is left. Each merge request
         // stays within the same size budget as step 1.
-        var current = partials
-        var rounds  = 0
+        var current: [String] = partials
+        var rounds: Int = 0
         while current.count > 1, rounds < 3 {
             guard myGeneration == generation, !Task.isCancelled else { return (nil, nil) }
             phase = "Putting it together…"
@@ -312,7 +354,7 @@ final class DigestModel {
                     merged.append(group[0])
                     continue
                 }
-                let prompt = """
+                let prompt: String = """
                 Below are partial briefings for \(scopeName), \(period.phrase). \
                 Combine them into one briefing of at most 6 points. Merge duplicates and drop minor items. Do not add anything new.
 
@@ -340,9 +382,9 @@ final class DigestModel {
 
     /// A fresh session per request: the 4096-token window is per session,
     /// and a session also remembers everything it has said before.
-    private static func generateApple(instructions: String, prompt: String) async throws -> String {
-        let session  = LanguageModelSession(instructions: instructions)
-        let response = try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.3))
+    static func generateApple(instructions: String, prompt: String) async throws -> String {
+        let session: LanguageModelSession = LanguageModelSession(instructions: instructions)
+        let response: LanguageModelSession.Response<String> = try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.3))
         return response.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -350,8 +392,8 @@ final class DigestModel {
 
     /// The language the briefing is written in: the Mac's language if the model supports it, otherwise English.
     /// Without a system model (Ollama) the Mac's language is used; most Ollama models handle the common ones.
-    private static func languageName(for model: SystemLanguageModel?) -> String {
-        let locale = Locale.current
+    static func languageName(for model: SystemLanguageModel?) -> String {
+        let locale: Locale = Locale.current
         guard model?.supportsLocale(locale) ?? true,
               let code = locale.language.languageCode?.identifier,
               let name = Locale(identifier: "en").localizedString(forLanguageCode: code) else {
@@ -376,9 +418,9 @@ final class DigestModel {
         }
 
         var picked: [DigestItem] = []
-        var round = 0
+        var round: Int = 0
         while picked.count < limit {
-            var tookAny = false
+            var tookAny: Bool = false
             for queue in queues where round < queue.count && picked.count < limit {
                 picked.append(queue[round])
                 tookAny = true
@@ -393,7 +435,7 @@ final class DigestModel {
     static func chunk(_ lines: [String], budget: Int) -> [[String]] {
         var batches : [[String]] = []
         var current : [String]   = []
-        var size    = 0
+        var size: Int = 0
 
         for line in lines {
             if !current.isEmpty, size + line.count > budget {

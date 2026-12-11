@@ -22,10 +22,10 @@ struct HTMLContentView: NSViewRepresentable {
     @AppStorage("readerTitleFont") private var readerTitleFont : String = "sans"
 
     func makeNSView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
+        let configuration: WKWebViewConfiguration = WKWebViewConfiguration()
         // Feed content is untrusted: never run scripts from it.
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        let webView       = WKWebView(frame: .zero, configuration: configuration)
+        let webView: WKWebView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
 
         // Neutral background that follows the system appearance.
@@ -38,7 +38,7 @@ struct HTMLContentView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {
         // Only reload when the content actually changed — otherwise
         // every SwiftUI redraw would reload the page and flicker images.
-        let page = wrap(html: html)
+        let page: String = wrap(html: html)
         guard context.coordinator.lastHTML != page else { return }
         context.coordinator.lastHTML = page
         nsView.loadHTMLString(page, baseURL: baseURL)
@@ -51,9 +51,9 @@ struct HTMLContentView: NSViewRepresentable {
     // MARK: - HTML wrapper
 
     private func wrap(html: String) -> String {
-        let bodyFont  = ReaderFonts.css(readerFont)
-        let titleFont = ReaderFonts.css(readerTitleFont)
-        let size = min(max(readerFontSize, 13), 26)
+        let bodyFont: String = ReaderFonts.css(readerFont)
+        let titleFont: String = ReaderFonts.css(readerTitleFont)
+        let size: Double = min(max(readerFontSize, 13), 26)
 
         return """
         <!DOCTYPE html>

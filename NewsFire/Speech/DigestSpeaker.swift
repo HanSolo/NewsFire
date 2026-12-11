@@ -18,7 +18,7 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
 
     private(set) var state: State = .idle
 
-    @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private let synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
 
     override init() {
         super.init()
@@ -30,14 +30,14 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     func speak(_ text: String) {
         stop()
 
-        let paragraphs = Self.paragraphs(from: text)
+        let paragraphs: [String] = Self.paragraphs(from: text)
         guard !paragraphs.isEmpty else { return }
 
-        let voice = Self.voice(for: paragraphs.joined(separator: " "))
-        let rate  = Self.configuredRate
+        let voice: AVSpeechSynthesisVoice? = Self.voice(for: paragraphs.joined(separator: " "))
+        let rate: Float = Self.configuredRate
 
         for paragraph in paragraphs {
-            let utterance = AVSpeechUtterance(string: paragraph)
+            let utterance: AVSpeechUtterance = AVSpeechUtterance(string: paragraph)
             utterance.voice              = voice
             utterance.rate               = rate
             utterance.postUtteranceDelay = 0.35
@@ -90,7 +90,7 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Plain sentences without markdown, links or list markers, one paragraph per line.
     static func paragraphs(from text: String) -> [String] {
-        var cleaned = text
+        var cleaned: String = text
         let rules: [(String, String)] = [
             (#"\[([^\]]+)\]\([^)]+\)"#, "$1"),      // [text](url) -> text
             (#"https?://\S+"#,           ""),        // bare links
@@ -115,20 +115,20 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
 
     // MARK: Voices
 
-    static let voiceKey = "speechVoiceID"
-    static let rateKey  = "speechRate"
+    static let voiceKey: String = "speechVoiceID"
+    static let rateKey: String = "speechRate"
 
     static var configuredRate: Float {
-        let stored = UserDefaults.standard.double(forKey: rateKey)
-        let value  = stored > 0 ? Float(stored) : AVSpeechUtteranceDefaultSpeechRate
+        let stored: Double = UserDefaults.standard.double(forKey: rateKey)
+        let value: Float = stored > 0 ? Float(stored) : AVSpeechUtteranceDefaultSpeechRate
         return min(max(value, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
     }
 
     /// The voice chosen in Settings if it speaks the text's language, otherwise the best installed
     /// voice for that language (Premium before Enhanced before Default, same region first).
     static func voice(for text: String) -> AVSpeechSynthesisVoice? {
-        let language = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue
-        let prefix   = language.map { String($0.prefix(2)) }
+        let language: String? = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue
+        let prefix: String? = language.map { String($0.prefix(2)) }
 
         if let id = UserDefaults.standard.string(forKey: voiceKey), !id.isEmpty,
            let chosen = AVSpeechSynthesisVoice(identifier: id) {
@@ -140,7 +140,7 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         guard let prefix else { return nil }
-        let region = Locale.current.region?.identifier
+        let region: String? = Locale.current.region?.identifier
 
         return AVSpeechSynthesisVoice.speechVoices()
             .filter { $0.language.hasPrefix(prefix) }
@@ -150,7 +150,7 @@ final class DigestSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private static func score(_ voice: AVSpeechSynthesisVoice, region: String?) -> Int {
-        var score = voice.quality.rawValue * 10
+        var score: Int = voice.quality.rawValue * 10
         if let region, voice.language.hasSuffix(region) { score += 5 }
         return score
     }

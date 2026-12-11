@@ -11,6 +11,7 @@ import SwiftData
 
 struct ArticleListView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow)   private var openWindow
     
     @Binding var selectedArticle: Article?
@@ -29,6 +30,7 @@ struct ArticleListView: View {
     var onNewFolder  : () -> Void = {}
     var onImportOPML : () -> Void = {}
     var onExportOPML : () -> Void = {}
+    var onFollow     : (Article) -> Void = { _ in }
 
     
     @Query(sort: \Article.published, order: .reverse)
@@ -37,6 +39,22 @@ struct ArticleListView: View {
     private var feeds: [Feed]
 
     @AppStorage("rowDisplay") private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
+    @AppStorage("groupStories") private var groupStories: Bool = false
+    // Read here so the list reacts when the digest engine settings change.
+    @AppStorage("aiSummariesEnabled") private var aiEnabled  : Bool   = false
+    @AppStorage("digestBackend")      private var backendRaw : String = ""
+
+    private let aiStore: AIStoryStore = AIStoryStore.shared
+
+    /// Stories by the id of their lead article, the ids hidden under a lead, and the stories shown open.
+    @State private var stories         : [UUID: Story] = [:]
+    @State private var hiddenIDs       : Set<UUID>     = []
+    /// Exact duplicates by the id of the article that is shown instead.
+    @State private var duplicates      : [UUID: [UUID]] = [:]
+    @State private var expandedStories : Set<UUID>     = []
+    /// In "Unread": the story you opened stays in the list, although it counts as read now, until you
+    /// open something else or leave the view. Without this the story would vanish at the first click.
+    @State private var pinnedIDs       : Set<UUID>     = []
 
     private var rowDisplay: RowDisplay {
         RowDisplay(rawValue: rowDisplayRaw) ?? .detailed
@@ -44,7 +62,7 @@ struct ArticleListView: View {
     
     
     private var articles: [Article] {
-        var list = allArticles
+        var list: [Article] = allArticles
 
         if let feedIDs {
             list = list.filter { article in
@@ -54,12 +72,18 @@ struct ArticleListView: View {
         }
 
         switch selection {
-            case .unread    : list = list.filter { !$0.isRead }
+            case .unread    : list = list.filter { !$0.isRead || pinnedIDs.contains($0.id) }
             case .favorites : list = list.filter { $0.isFavorite }
+            case .topic(let id):
+                if let topic = TopicStore.topic(id) {
+                    list = list.filter { TopicHaystacks.matches(topic, article: $0) }
+                } else {
+                    list = []
+                }
             default         : break
         }
 
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query: String = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
             list = list.filter { article in
                 article.title.localizedStandardContains(query)
@@ -77,7 +101,7 @@ struct ArticleListView: View {
 
         var title: String {
             guard let day else { return "Undated" }
-            let calendar = Calendar.current
+            let calendar: Calendar = Calendar.current
             if calendar.isDateInToday(day)     { return "Today" }
             if calendar.isDateInYesterday(day) { return "Yesterday" }
             return day.formatted(.dateTime.weekday(.wide).day().month(.wide))
@@ -86,10 +110,10 @@ struct ArticleListView: View {
 
     /// Articles are already sorted newest first; group them by day.
     private func daySections(of list: [Article]) -> [DaySection] {
-        let calendar = Calendar.current
+        let calendar: Calendar = Calendar.current
         var result: [DaySection] = []
         for article in list {
-            let day = article.published.map { calendar.startOfDay(for: $0) }
+            let day: Date? = article.published.map { calendar.startOfDay(for: $0) }
             if let last = result.last, last.day == day {
                 result[result.count - 1].items.append(article)
             } else {
@@ -109,13 +133,26 @@ struct ArticleListView: View {
     }
 
     var body: some View {
-        let sections = daySections(of: articles)
+        let shown: [Article] = groupStories ? articles.filter { !hiddenIDs.contains($0.id) } : articles
+        let sections: [DaySection] = daySections(of: shown)
+        let lookup: [UUID: Article] = stories.isEmpty
+            ? [UUID: Article]()
+            : Dictionary(articles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
+        ScrollViewReader { proxy in
         List(selection: $selectedArticle) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section.items) { article in
-                        row(article)
+                        row(article, lookup: lookup)
+
+                        if groupStories, expandedStories.contains(article.id), let story = stories[article.id] {
+                            ForEach(story.memberIDs, id: \.self) { memberID in
+                                if let member = lookup[memberID] {
+                                    row(member, lookup: lookup, indented: true)
+                                }
+                            }
+                        }
                     }
                 } header: {
                     Text(section.title)
@@ -123,6 +160,16 @@ struct ArticleListView: View {
                         .textCase(nil)
                 }
             }
+        }
+        // j and k move to the next and the previous article, like in many news readers.
+        .onKeyPress(characters: CharacterSet(charactersIn: "jk"), phases: .down) { press in
+            moveSelection(press.characters == "j" ? 1 : -1)
+            return .handled
+        }
+        .onChange(of: selectedArticle) { _, article in
+            guard let article else { return }
+            proxy.scrollTo(article.id)
+        }
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
@@ -132,41 +179,15 @@ struct ArticleListView: View {
             }
         }
         .toolbar {
+            // Feeds: add, refresh, mark as read.
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    openWindow(id: "digest", value: digestScope)
-                } label: {
-                    Image(systemName: "sparkles")
-                }
-                .help("Summarize what's new…")
-
-                SettingsLink {
-                    Image(systemName: "gearshape")
-                }
-                .help("Settings")
-
-                Button(action: onNewFolder) {
-                    Image(systemName: "folder.badge.plus")
-                }
-                .help("New group")
-
-                Button(action: onImportOPML) {
-                    Image(systemName: "square.and.arrow.down")
-                }
-                .help("Import subscriptions from OPML…")
-
-                Button(action: onExportOPML) {
-                    Image(systemName: "square.and.arrow.up")
-                }
-                .help("Export subscriptions as OPML…")
-                
                 Button {
                     showingAddFeed = true
                 } label: {
                     Image(systemName: "plus")
                 }
                 .help("Add a feed")
-
+                .accessibilityLabel("Add a feed")
                 Button {
                     Task {
                         isSyncing = true
@@ -182,15 +203,7 @@ struct ArticleListView: View {
                 }
                 .disabled(isSyncing || feeds.isEmpty)
                 .help("Sync all feeds")
-
-                Button {
-                    rowDisplayRaw = rowDisplay == .compact ? RowDisplay.detailed.rawValue : RowDisplay.compact.rawValue
-                } label: {
-                    Image(systemName: rowDisplay == .compact ? "text.alignleft" : "text.justify")
-                }
-                .help(rowDisplay == .compact ? "Show previews" : "Show titles only")
-                
-                
+                .accessibilityLabel("Sync all feeds")
                 Button {
                     markAllRead()
                 } label: {
@@ -198,6 +211,94 @@ struct ArticleListView: View {
                 }
                 .disabled(articles.allSatisfy(\.isRead))
                 .help("Mark All as Read")
+                .accessibilityLabel("Mark All as Read")
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            // How the list looks.
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    rowDisplayRaw = rowDisplay == .compact ? RowDisplay.detailed.rawValue : RowDisplay.compact.rawValue
+                } label: {
+                    Image(systemName: rowDisplay == .compact ? "text.alignleft" : "text.justify")
+                }
+                .help(rowDisplay == .compact ? "Show previews" : "Show titles only")
+                .accessibilityLabel(rowDisplay == .compact ? "Show previews" : "Show titles only")
+                // The sparkles variant means that an AI engine is ready and also matches by meaning.
+                Toggle(isOn: $groupStories) {
+                    Image(systemName: aiReady ? "sparkles.rectangle.stack" : "square.stack.3d.up")
+                }
+                .help(groupToggleHelp)
+                .accessibilityLabel(groupToggleHelp)
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            // Language model: briefing and questions.
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    openWindow(id: "digest", value: digestScope)
+                } label: {
+                    Image(systemName: "sparkles")
+                }
+                .help("Summarize what's new…")
+                .accessibilityLabel("Summarize what's new…")
+                Button {
+                    openWindow(id: "ask")
+                } label: {
+                    Image(systemName: "questionmark.bubble")
+                }
+                .help("Ask your feeds…")
+                .accessibilityLabel("Ask your feeds…")
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            // Things used rarely.
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("New Group…", systemImage: "folder.badge.plus", action: onNewFolder)
+                    Divider()
+                    Button("Import Subscriptions…", systemImage: "square.and.arrow.down", action: onImportOPML)
+                    Button("Export Subscriptions…", systemImage: "square.and.arrow.up", action: onExportOPML)
+                    Divider()
+                    Button("Settings…", systemImage: "gearshape") { openSettings() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .help("More")
+                .accessibilityLabel("More")
+            }
+        }
+        .task(id: ClusterKey(enabled : groupStories,
+                             count   : articles.count,
+                             first   : articles.first?.id,
+                             ai      : usesAI ? aiStore.revision : -1,
+                             unread  : articles.filter { !$0.isRead }.count,
+                             open    : expandedStories.count,
+                             chosen  : selectedArticle?.id)) {
+            await recluster()
+        }
+        // Starts, or schedules, the language model's pass over new articles.
+        .task(id: AIKey(enabled: groupStories && aiEnabled, backend: backendRaw,
+                        count: allArticles.count, first: allArticles.first?.id)) {
+            if groupStories && aiEnabled { aiStore.requestRun() } else { aiStore.cancel() }
+        }
+        .overlay(alignment: .bottom) {
+            storyStatus
+        }
+        // Leaving the view, or switching grouping off, releases what was kept in place.
+        .onChange(of: selection) { _, _ in pinnedIDs = [] }
+        .onChange(of: groupStories) { _, _ in pinnedIDs = [] }
+        // Opening the lead article of a collapsed story counts as reading the story.
+        .onChange(of: selectedArticle) { _, article in
+            guard groupStories, let article else { return }
+            pinnedIDs = idsOfStory(containing: article)
+            if expandedStories.contains(article.id) {
+                markRead(duplicates[article.id] ?? [])     // the story is open: only the article's own duplicates
+            } else {
+                markRead(readTogether(with: article))
             }
         }
         .sheet(isPresented: $showingAddFeed, onDismiss: { pendingFeedURL = nil }) {
@@ -218,19 +319,252 @@ struct ArticleListView: View {
         }
     }
 
-    private func row(_ article: Article) -> some View {
-        ArticleRow(article: article)
+    private struct ClusterKey: Hashable {
+        let enabled : Bool
+        let count   : Int
+        let first   : UUID?
+        let ai      : Int      // changes whenever the language model has decided about more articles
+        let unread  : Int      // only unread articles are grouped, so reading changes the groups
+        let open    : Int      // number of stories shown open
+        let chosen  : UUID?    // the selected article keeps its story together while it is read
+    }
+
+    /// The language model is used when summaries are on and an engine is ready.
+    /// "Write briefings with AI" is on and an engine is set up, so grouping can also match by meaning.
+    private var aiReady: Bool {
+        aiEnabled && DigestSettings.engine() != nil
+    }
+
+    private var groupToggleHelp: String {
+        let action: String = groupStories ? "Show every article separately" : "Group articles about the same story"
+        if aiReady { return "\(action) (AI also matches by meaning)" }
+        return "\(action) (words only; turn on “Write briefings with AI” in Settings to match by meaning)"
+    }
+
+    private var usesAI: Bool {
+        groupStories && aiEnabled && DigestSettings.engine() != nil
+    }
+
+    private struct AIKey: Hashable {
+        let enabled : Bool
+        let backend : String
+        let count   : Int
+        let first   : UUID?
+    }
+
+    @ViewBuilder
+    private var storyStatus: some View {
+        if groupStories, aiEnabled {
+            if let progress = aiStore.progress {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking stories… \(progress.done)/\(progress.total)")
+                        .font(.caption)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.bottom, 10)
+            } else if let notice = aiStore.notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private static func input(for article: Article, summaryLimit: Int) -> StoryInput {
+        let summary: String = summaryLimit > 0 ? HTMLText.plain(article.summary ?? "", limit: summaryLimit) : ""
+        return StoryInput(id      : article.id,
+                          feedID  : article.feed?.id,
+                          title   : article.title,
+                          summary : summary,
+                          date    : article.published,
+                          link    : article.link)
+    }
+
+    private func recluster() async {
+        guard groupStories else {
+            stories    = [:]
+            hiddenIDs  = []
+            duplicates = [:]
+            return
+        }
+
+        // Only unread articles are grouped, so a read article is never a "lead" that hides unread ones.
+        // The exceptions are stories that are open or selected right now: they stay together until
+        // you move on, so the list doesn't change under you while you read.
+        let keep: Set<UUID> = idsKeptTogether()
+        var current: [Article] = []
+        for article in articles where !article.isRead || keep.contains(article.id) {
+            current.append(article)
+        }
+
+        // 1. The same article seen twice (same address in two feeds, or the same headline in another
+        //    feed on the same day) is folded into one. It is not counted as "more" in a story.
+        var duplicateInputs: [StoryInput] = []
+        for article in current {
+            duplicateInputs.append(Self.input(for: article, summaryLimit: 0))
+        }
+        let duplicateMap: [UUID: [UUID]] = DuplicateFinder.find(duplicateInputs)
+        var duplicateIDs: Set<UUID> = Set<UUID>()
+        for ids in duplicateMap.values { duplicateIDs.formUnion(ids) }
+        let distinct: [Article] = current.filter { !duplicateIDs.contains($0.id) }
+
+        // 2. Articles the language model has already decided about are grouped by its answer.
+        //    All others are grouped by words.
+        var wordArticles: [Article] = distinct
+        var aiStories: [Story] = []
+
+        if usesAI {
+            let decided: [UUID: UUID] = aiStore.assignments
+            var byStory: [UUID: [Article]] = [:]
+            wordArticles = []
+            for article in distinct {
+                if let story = decided[article.id] { byStory[story, default: []].append(article) }
+                else                               { wordArticles.append(article) }
+            }
+            for members in byStory.values where members.count > 1 {
+                var feedIDs: Set<UUID> = Set<UUID>()
+                for member in members {
+                    if let feedID = member.feed?.id { feedIDs.insert(feedID) }
+                }
+                var others: [UUID] = []
+                for member in members.dropFirst() { others.append(member.id) }
+                aiStories.append(Story(leadID: members[0].id, memberIDs: others, sourceCount: max(feedIDs.count, 1)))
+            }
+        }
+
+        var inputs: [StoryInput] = []
+        for article in wordArticles.prefix(StoryClusterer.maxInputs) {
+            inputs.append(Self.input(for: article, summaryLimit: 200))
+        }
+
+        let wordStories: [Story] = await StoryClusterer.run(inputs)
+        guard !Task.isCancelled else { return }
+
+        var byLead: [UUID: Story] = [:]
+        var hidden: Set<UUID>     = duplicateIDs
+        for story in wordStories + aiStories {
+            byLead[story.leadID] = story
+            hidden.formUnion(story.memberIDs)
+        }
+
+        stories    = byLead
+        hiddenIDs  = hidden
+        duplicates = duplicateMap
+        expandedStories.formIntersection(byLead.keys)
+    }
+
+    /// Articles of the stories that are shown open or contain the selected article, with their duplicates.
+    private func idsKeptTogether() -> Set<UUID> {
+        var keep: Set<UUID> = Set<UUID>()
+
+        for story in stories.values {
+            let isOpen: Bool     = expandedStories.contains(story.leadID)
+            let hasChosen: Bool  = selectedArticle.map { story.leadID == $0.id || story.memberIDs.contains($0.id) } ?? false
+            guard isOpen || hasChosen else { continue }
+
+            keep.insert(story.leadID)
+            keep.formUnion(story.memberIDs)
+        }
+
+        // The article you opened and what was kept in place for it (see `pinnedIDs`) is still clustered,
+        // read or not. Otherwise an exact duplicate of it would stop being folded into it and show up
+        // as a second identical row.
+        keep.formUnion(pinnedIDs)
+        if let selected = selectedArticle { keep.insert(selected.id) }
+
+        let base: [UUID] = Array(keep)
+        for id in base {
+            if let copies = duplicates[id] { keep.formUnion(copies) }
+        }
+        return keep
+    }
+
+    /// The article with its duplicates and, if it belongs to a story, the whole story.
+    private func idsOfStory(containing article: Article) -> Set<UUID> {
+        var ids: Set<UUID> = Set<UUID>([article.id])
+        for story in stories.values where story.leadID == article.id || story.memberIDs.contains(article.id) {
+            ids.insert(story.leadID)
+            ids.formUnion(story.memberIDs)
+        }
+        let base: [UUID] = Array(ids)
+        for id in base {
+            if let copies = duplicates[id] { ids.formUnion(copies) }
+        }
+        return ids
+    }
+
+    /// Ids that count as read together with `article`: its exact duplicates and, for the lead of a
+    /// story, the other articles of the story with their duplicates.
+    private func readTogether(with article: Article) -> [UUID] {
+        var ids: [UUID] = duplicates[article.id] ?? []
+        if let story = stories[article.id] {
+            for memberID in story.memberIDs {
+                ids.append(memberID)
+                ids.append(contentsOf: duplicates[memberID] ?? [])
+            }
+        }
+        return ids
+    }
+
+    private func markRead(_ ids: [UUID]) {
+        let wanted: Set<UUID> = Set(ids)
+        var changed: Bool = false
+        for article in allArticles where wanted.contains(article.id) && !article.isRead {
+            article.isRead = true
+            changed = true
+        }
+        if changed {
+            try? context.save()
+            SyncManager.shared.publishSnapshot(context: context)
+        }
+    }
+
+    private func toggleStory(_ leadID: UUID) {
+        if expandedStories.contains(leadID) { expandedStories.remove(leadID) }
+        else                                { expandedStories.insert(leadID) }
+    }
+
+    private func row(_ article: Article, lookup: [UUID: Article], indented: Bool = false) -> some View {
+        let story: Story? = groupStories && !indented ? stories[article.id] : nil
+
+        return ArticleRow(article        : article,
+                          moreCount      : story?.memberIDs.count ?? 0,
+                          moreSources    : story?.sourceCount ?? 0,
+                          isExpanded     : expandedStories.contains(article.id),
+                          onToggleStory  : story == nil ? nil : { toggleStory(article.id) })
+            .padding(.leading, indented ? 22 : 0)
             .tag(article)
             .listRowSeparator(.hidden)
             .contextMenu {
+                if story != nil {
+                    Button(expandedStories.contains(article.id) ? "Hide Related Articles" : "Show Related Articles") {
+                        toggleStory(article.id)
+                    }
+                    Button("Mark Story as Read") {
+                        article.isRead = true
+                        markRead(readTogether(with: article))
+                    }
+                    Divider()
+                }
                 Button(article.isRead ? "Mark as Unread" : "Mark as Read") {
                     article.isRead.toggle()
                     try? context.save()
+                    if article.isRead, groupStories { markRead(duplicates[article.id] ?? []) }
                     SyncManager.shared.publishSnapshot(context: context)
                 }
                 Button(article.isFavorite ? "Remove from Favorites" : "Add to Favorites") {
                     article.isFavorite.toggle()
                     try? context.save()
+                }
+                Button("Follow This Story…") {
+                    onFollow(article)
                 }
                 Divider()
                 if let link = article.link {
@@ -245,6 +579,38 @@ struct ArticleListView: View {
                     }
                 }
             }
+    }
+
+    /// The articles in the order they are shown, with the members of open stories.
+    private func visibleArticles() -> [Article] {
+        let shown: [Article] = groupStories ? articles.filter { !hiddenIDs.contains($0.id) } : articles
+        guard groupStories, !expandedStories.isEmpty else { return shown }
+
+        var byID: [UUID: Article] = [:]
+        for article in articles { byID[article.id] = article }
+
+        var rows: [Article] = []
+        for article in shown {
+            rows.append(article)
+            guard expandedStories.contains(article.id), let story = stories[article.id] else { continue }
+            for memberID in story.memberIDs {
+                if let member = byID[memberID] { rows.append(member) }
+            }
+        }
+        return rows
+    }
+
+    /// Moves the selection down (1) or up (-1). Without a selection, or if the selected article is no
+    /// longer listed (read articles leave "Unread"), it starts at the first article.
+    private func moveSelection(_ step: Int) {
+        let rows: [Article] = visibleArticles()
+        guard !rows.isEmpty else { return }
+
+        var target: Int = 0
+        if let current = selectedArticle, let index = rows.firstIndex(where: { $0.id == current.id }) {
+            target = min(max(index + step, 0), rows.count - 1)
+        }
+        selectedArticle = rows[target]
     }
 
     private func markAllRead() {
@@ -264,6 +630,12 @@ struct ArticleRow: View {
     @AppStorage("readerFont")      private var textFont  : String = "serif"
     let article: Article
 
+    /// Set for the lead article of a story: how many articles are collapsed under it.
+    var moreCount     : Int = 0
+    var moreSources   : Int = 0
+    var isExpanded    : Bool = false
+    var onToggleStory : (() -> Void)? = nil
+
     @State private var thumbnail: URL?
 
     private var rowDisplay: RowDisplay {
@@ -278,6 +650,7 @@ struct ArticleRow: View {
                         Circle()
                             .fill(Color.accentColor)
                             .frame(width: 7, height: 7)
+                            .accessibilityLabel("Unread")
                     }
                     if let feed = article.feed {
                         FeedIcon(feed: feed, size: 14)
@@ -292,6 +665,23 @@ struct ArticleRow: View {
                     if article.isFavorite {
                         Image(systemName: "star.fill")
                             .foregroundStyle(.yellow)
+                            .accessibilityLabel("Favorite")
+                    }
+                    if moreCount > 0, let onToggleStory {
+                        Button(action: onToggleStory) {
+                            HStack(spacing: 3) {
+                                Text("+\(moreCount) more")
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("\(moreCount) more article\(moreCount == 1 ? "" : "s") about this story from \(moreSources) source\(moreSources == 1 ? "" : "s")")
+                        .accessibilityLabel(isExpanded ? "Hide \(moreCount) related articles" : "Show \(moreCount) related articles")
                     }
                 }
                 .font(.caption)
@@ -327,7 +717,7 @@ struct ArticleRow: View {
     }
 
     private func plainPreview(_ article: Article) -> String? {
-        let source = article.summary ?? article.contentHTML ?? ""
+        let source: String = article.summary ?? article.contentHTML ?? ""
         guard !source.isEmpty else { return nil }
         return HTMLText.plain(source, limit: 240)
     }

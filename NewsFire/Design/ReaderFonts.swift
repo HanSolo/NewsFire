@@ -43,7 +43,7 @@ enum ReaderFonts {
             case "mono"    : return "ui-monospace, SFMono-Regular, Menlo, monospace"
             default :
                 // The name ends up inside a quoted CSS string: keep only harmless characters.
-                let safe = key.filter { $0 != "\"" && $0 != "'" && $0 != "\\" && $0 != "<" && $0 != ">" && $0 != ";" && $0 != "{" && $0 != "}" && !$0.isNewline }
+                let safe: String = key.filter { $0 != "\"" && $0 != "'" && $0 != "\\" && $0 != "<" && $0 != ">" && $0 != ";" && $0 != "{" && $0 != "}" && !$0.isNewline }
                 return "\"\(safe)\", -apple-system, sans-serif"
         }
     }

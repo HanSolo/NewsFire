@@ -47,7 +47,7 @@ struct OPMLExport {
 
         // Filed feeds: one category outline per group, feeds nested inside.
         // (OPML 2.0 allows only <outline> elements in <body>.)
-        let filed = feeds.filter { $0.folder != nil }
+        let filed: [Feed] = feeds.filter { $0.folder != nil }
         for folder in folders {
             lines.append("    <outline text=\"\(escape(folder.name))\" title=\"\(escape(folder.name))\">")
             for feed in filed where feed.folder?.id == folder.id {
@@ -71,7 +71,7 @@ struct OPMLExport {
     /// Shows a save panel and writes the OPML. Returns true on success.
     @MainActor
     static func exportToDisk(folders: [Folder], feeds: [Feed]) -> Bool {
-        let panel = NSSavePanel()
+        let panel: NSSavePanel = NSSavePanel()
         panel.nameFieldStringValue = "NewsFire-Subscriptions.opml"
         panel.canCreateDirectories = true
 
@@ -79,12 +79,12 @@ struct OPMLExport {
             return false
         }
 
-        let text = opmlText(folders: folders, feeds: feeds)
+        let text: String = opmlText(folders: folders, feeds: feeds)
         do {
             try text.data(using: .utf8)?.write(to: url, options: .atomic)
             return true
         } catch {
-            let alert = NSAlert()
+            let alert: NSAlert = NSAlert()
             alert.messageText = "Export failed"
             alert.informativeText = error.localizedDescription
             alert.runModal()

@@ -68,7 +68,7 @@ struct ArticleDetailView: View {
         if let published = article.published {
             meta.append(Self.escape(published.formatted(date: .long, time: .shortened)))
         }
-        let source = Self.escape(article.feed?.title ?? "")
+        let source: String = Self.escape(article.feed?.title ?? "")
 
         return """
         <header class="nf-head">
@@ -178,7 +178,7 @@ struct ArticleDetailView: View {
 
     private func loadReader() async {
         guard let link = article.link else { return }
-        let id = article.id
+        let id: UUID = article.id
 
         if let cached = ReaderStore.load(id) {
             readerHTML     = cached
@@ -190,7 +190,7 @@ struct ArticleDetailView: View {
         defer { isLoading = false }
 
         do {
-            let html = try await ReaderService.shared.readerHTML(articleID: id, link: link)
+            let html: String = try await ReaderService.shared.readerHTML(articleID: id, link: link)
             // The user may have selected another article while this was loading.
             guard id == article.id else { return }
             readerHTML     = html

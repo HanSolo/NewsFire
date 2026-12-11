@@ -21,7 +21,7 @@ nonisolated enum HTMLText {
     static func plain(_ source: String, limit: Int = 240) -> String {
         guard !source.isEmpty else { return "" }
 
-        var text = String(source.prefix(limit * 8))
+        var text: String = String(source.prefix(limit * 8))
         text = text.replacingOccurrences(of: "<[^>]*>", with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: "<[^>]*$", with: " ", options: .regularExpression)
         text = decodeEntities(text)
@@ -36,14 +36,14 @@ nonisolated enum HTMLText {
               let regex = try? NSRegularExpression(pattern: "&(#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z]+);")
         else { return string }
 
-        let ns      = string as NSString
-        var result  = ""
-        var cursor  = 0
+        let ns: NSString = string as NSString
+        var result: String = ""
+        var cursor: Int = 0
 
         for match in regex.matches(in: string, range: NSRange(location: 0, length: ns.length)) {
             result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
 
-            let token = ns.substring(with: match.range(at: 1))
+            let token: String = ns.substring(with: match.range(at: 1))
             var replacement: String?
 
             if token.hasPrefix("#x") || token.hasPrefix("#X") {

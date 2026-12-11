@@ -16,6 +16,8 @@ struct FeedSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var feed: Feed
     @State private var notificationStatus: UNAuthorizationStatus?
+    @State private var httpsMessage: String?
+    @State private var checkingHTTPS: Bool = false
 
     private let soundChoices: [(label: String, value: String?)] = [
         ("Default", nil),
@@ -29,6 +31,38 @@ struct FeedSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                if let issue = SyncIssues.shared.issues[feed.id] {
+                    Section("Problem") {
+                        Label(issue.message, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Failed \(issue.failures) time\(issue.failures == 1 ? "" : "s") in a row, since \(issue.since.formatted(date: .abbreviated, time: .shortened)).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Try Again") {
+                            Task { await SyncManager.shared.sync(feed: feed, context: context) }
+                        }
+                    }
+                }
+
+                if feed.feedURL.scheme?.lowercased() == "http" || httpsMessage != nil {
+                    Section("Address") {
+                        if feed.feedURL.scheme?.lowercased() == "http" {
+                            Label("This feed uses an unencrypted http address. macOS blocks these, so the feed can't be updated.", systemImage: "exclamationmark.circle")
+                                .foregroundStyle(.yellow)
+                            HStack {
+                                Button("Try the https Address") { Task { await switchToHTTPS() } }
+                                    .disabled(checkingHTTPS)
+                                if checkingHTTPS { ProgressView().controlSize(.small) }
+                            }
+                        }
+                        if let httpsMessage {
+                            Text(httpsMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("Feed") {
                     TextField("Title", text: $feed.title)
                     LabeledContent("Feed URL", value: feed.feedURL.absoluteString)
@@ -120,6 +154,28 @@ struct FeedSettingsView: View {
             .padding()
         }
         .frame(minWidth: 460, minHeight: 420)
+    }
+
+    /// Checks that the same address works over https and, if so, switches the feed to it.
+    private func switchToHTTPS() async {
+        guard var components = URLComponents(url: feed.feedURL, resolvingAgainstBaseURL: false) else { return }
+        components.scheme = "https"
+        if components.port == 80 { components.port = nil }
+        guard let secure = components.url else { return }
+
+        checkingHTTPS = true
+        httpsMessage  = nil
+        defer { checkingHTTPS = false }
+
+        do {
+            _ = try await FeedService.fetch(url: secure)
+            feed.feedURL = secure
+            try? context.save()
+            httpsMessage = "Done: the feed now uses the https address."
+            await SyncManager.shared.sync(feed: feed, context: context)
+        } catch {
+            httpsMessage = "The server doesn't answer on https (\(SyncIssues.describe(error))). The address may be outdated: remove the feed, or subscribe to its current address."
+        }
     }
 
     private func deleteFeed() {
