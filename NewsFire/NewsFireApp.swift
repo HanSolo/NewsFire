@@ -28,6 +28,13 @@ struct NewsFireApp: App {
         _ = NotificationManager.shared
         _ = NetworkMonitor.shared
 
+        // Version 2 of the parser reads pictures and video pages. Forget the "not modified" markers
+        // once, so every feed is downloaded in full again and fills in what older articles lack.
+        if UserDefaults.standard.integer(forKey: "feedParserVersion") < 2 {
+            FeedValidators.reset()
+            UserDefaults.standard.set(2, forKey: "feedParserVersion")
+        }
+
         let context = container.mainContext
         NotificationManager.shared.modelContext = context
         Task { @MainActor in

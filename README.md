@@ -9,9 +9,11 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 **Reading**
 - RSS, Atom and JSON Feed, with automatic feed discovery when you paste a website address
 - Groups, unread and favorites views, search
-- Reader View: loads the full article from the website without ads and navigation, with serif or sans-serif text and adjustable size
+- Reader View: loads the full article from the website without ads and navigation
+- Your own fonts: pick any font installed on your Mac for titles and for text separately (also used in the article list, with bold titles and light previews), plus an adjustable text size
 - Offline archive per feed, so opened articles stay readable without a connection
-- Day sections, site icons and article thumbnails in the list
+- Day sections, site icons and article thumbnails in the list (from the feed's media tags, or the first image in the article)
+- YouTube channel feeds: video thumbnail, description and a link to watch on YouTube
 
 **Staying on top of things**
 - Rules: mute, favorite or notify by words in the title, summary or author, optionally per feed
@@ -25,6 +27,7 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 - "What's the news today": a briefing for all feeds, one group or one feed, for the last 24 hours, 3 days or 7 days
 - Engines: Apple Intelligence (on this Mac), Ollama (local or on your network), Anthropic, or any OpenAI-compatible server
 - Without an engine, the digest shows recurring topics and headlines grouped by feed
+- Read Aloud (optional, off by default): the system speech synthesizer reads the digest while you keep working. The voice follows the digest's language, and you can choose any installed voice and the speed. Everything stays on your Mac
 - Off by default. Cloud engines stay off until you add your own API key and confirm what is sent
 
 ## Requirements
@@ -49,6 +52,7 @@ If the widget does not show up in the widget gallery after a rebuild, run the ap
 |---|---|
 | `NewsFire/Models` | SwiftData models: `Feed`, `Folder`, `Article` |
 | `NewsFire/Services` | Feed fetching and parsing, feed discovery, sync, OPML, notifications, App Intents |
+| `NewsFire/Speech` | Read-aloud for the digest (system speech synthesizer) |
 | `NewsFire/Reader` | Reader View script, extraction and the offline store |
 | `NewsFire/Rules` | Rules for muting, favoriting and notifying |
 | `NewsFire/AI` | Digest engine and the Apple Intelligence, Ollama, Anthropic and OpenAI-compatible clients, Keychain access |
@@ -70,3 +74,4 @@ Article text leaves your Mac for a digest only if you choose a cloud engine or a
 - Check that the extension is enabled: `pluginkit -mAvv -i eu.hansolo.NewsFire.Widget`. A leading `+` means enabled; `pluginkit -e use -i eu.hansolo.NewsFire.Widget` enables it.
 - `killall chronod NotificationCenter` makes macOS reload widget data.
 - Two copies of the app with the same bundle identifier (for example an old build in `/Applications`) confuse macOS. Keep one.
+

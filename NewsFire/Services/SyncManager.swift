@@ -123,6 +123,15 @@ final class SyncManager {
             }
             feed.siteURL = result.siteURL ?? feed.siteURL
 
+            // Articles stored before the app read pictures and video pages get them now.
+            let stored = Dictionary(feed.articles.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
+            for parsed in result.articles {
+                guard let old = stored[parsed.guid] else { continue }
+                if old.imageURL    == nil, let image   = parsed.imageURL    { old.imageURL    = image }
+                if old.contentHTML == nil, let content = parsed.contentHTML { old.contentHTML = content }
+                if old.summary     == nil, let summary = parsed.summary     { old.summary     = summary }
+            }
+
             var known    = Set(feed.articles.map { $0.guid })
             var added    = 0
             var notified = 0
@@ -130,7 +139,7 @@ final class SyncManager {
             let rules    = RuleStore.load()
 
             for parsed in result.articles where known.insert(parsed.guid).inserted {
-                let article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author)
+                let article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author, imageURL: parsed.imageURL)
                 article.feed = feed
                 context.insert(article)
                 inserted.append(article)

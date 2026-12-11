@@ -22,13 +22,16 @@ final class Article {
     var published   : Date?
     var link        : URL?
 
+    /// Preview picture declared by the feed (media:thumbnail, image enclosure, JSON Feed image). Added in schema V2.
+    var imageURL    : URL?
+
     var isRead      : Bool
     var isFavorite  : Bool
 
     var feed        : Feed?
 
     
-    init(guid: String, title: String, link: URL?, published: Date?, summary: String?, contentHTML: String?, author: String?) {
+    init(guid: String, title: String, link: URL?, published: Date?, summary: String?, contentHTML: String?, author: String?, imageURL: URL? = nil) {
         self.id          = UUID()
         self.guid        = guid
         self.title       = title
@@ -37,6 +40,7 @@ final class Article {
         self.summary     = summary
         self.contentHTML = contentHTML
         self.author      = author
+        self.imageURL    = imageURL
         self.isRead      = false
         self.isFavorite  = false
     }

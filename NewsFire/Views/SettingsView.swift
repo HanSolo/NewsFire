@@ -5,6 +5,8 @@
 
 import SwiftUI
 import SwiftData
+import AVFoundation
+import AppKit
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
@@ -18,6 +20,11 @@ struct SettingsView: View {
 
     @AppStorage("readerFont")     private var readerFont     : String = "serif"
     @AppStorage("readerFontSize") private var readerFontSize : Double = 17
+    @AppStorage("readerTitleFont") private var readerTitleFont : String = "sans"
+
+    @AppStorage("speechEnabled")   private var speechEnabled   : Bool   = false
+    @AppStorage("speechVoiceID")   private var speechVoiceID   : String = ""
+    @AppStorage("speechRate")      private var speechRate      : Double = Double(AVSpeechUtteranceDefaultSpeechRate)
 
     @State private var offlineBytes : Int64 = 0
     @State private var aiState      : AIStatus.State = AIStatus.state
@@ -68,11 +75,18 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Picker("Article font", selection: $readerFont) {
-                    Text("Serif").tag("serif")
-                    Text("Sans-serif").tag("sans")
+                ReaderFontPicker(title: "Title font", selection: $readerTitleFont)
+                ReaderFontPicker(title: "Text font",  selection: $readerFont)
+                Text("Any font installed on your Mac can be used, in the reader and in the article list (bold titles, light previews). Install more fonts with Font Book.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("The quick brown fox")
+                        .font(ReaderFonts.swiftUI(readerTitleFont, size: 22).weight(.bold))
+                    Text("jumps over the lazy dog, then reads the news.")
+                        .font(ReaderFonts.swiftUI(readerFont, size: readerFontSize))
                 }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 4)
                 LabeledContent("Text size") {
                     HStack {
                         Slider(value: $readerFontSize, in: 14...24, step: 1)
@@ -117,6 +131,37 @@ struct SettingsView: View {
                         case .ollama    : OllamaSettings()
                         case .anthropic : CloudSettings(provider: .anthropic)
                         case .openAI    : CloudSettings(provider: .openAI)
+                    }
+                }
+            }
+
+            Section("Speech") {
+                Toggle("Offer to read digests aloud", isOn: $speechEnabled)
+                Text("Adds a Read Aloud button to the Digest window. Uses the voices installed on this Mac; nothing is sent anywhere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if speechEnabled {
+                    Picker("Voice", selection: $speechVoiceID) {
+                        Text("Automatic (matches the language)").tag("")
+                        Divider()
+                        ForEach(DigestSpeaker.installedVoices(), id: \.identifier) { voice in
+                            Text("\(voice.name) — \(voice.language) (\(DigestSpeaker.qualityLabel(voice)))")
+                                .tag(voice.identifier)
+                        }
+                    }
+                    LabeledContent("Speed") {
+                        Slider(value: $speechRate,
+                               in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate))
+                            .frame(width: 160)
+                    }
+                    Text("A chosen voice is only used when it speaks the language of the digest; otherwise the best installed voice for that language is used. Natural-sounding Enhanced and Premium voices can be downloaded in System Settings ▸ Accessibility ▸ Spoken Content.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Open Spoken Content Settings…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
                 }
             }

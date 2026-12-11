@@ -10,12 +10,84 @@ import SwiftData
 
 // MARK: - Versioned schema
 //
-// Every future change to Feed / Article / Folder must be expressed as a new
-// VersionedSchema (V2, V3 …) plus a stage in NewsFireMigrationPlan.
-// Never edit V1 after the first App Store release.
+// V1 is a frozen copy of the models as they were in the first builds. V2 uses the live
+// models (Feed, Article, Folder) and adds Article.imageURL, which is a lightweight migration.
+//
+// The next time a model changes: copy the CURRENT live models into NewsFireSchemaV2 as
+// nested classes (as V1 does below), change the live ones, add NewsFireSchemaV3 and a stage.
+// Never edit a frozen copy.
 
 enum NewsFireSchemaV1: VersionedSchema {
     nonisolated static let versionIdentifier = Schema.Version(1, 0, 0)
+
+    nonisolated static var models: [any PersistentModel.Type] {
+        [Feed.self, Article.self, Folder.self]
+    }
+
+    @Model
+    final class Feed {
+        @Attribute(.unique) var id: UUID
+        var title                : String
+        var feedURL              : URL
+        var siteURL              : URL?
+        var lastSync             : Date?
+        var notificationsEnabled : Bool
+        var notificationSound    : String?
+        var refreshInterval      : TimeInterval
+        var folder               : Folder?
+
+        @Relationship(deleteRule : .cascade, inverse: \Article.feed)
+        var articles: [Article] = []
+
+        init() {
+            id                   = UUID()
+            title                = ""
+            feedURL              = URL(string: "about:blank")!
+            notificationsEnabled = false
+            refreshInterval      = 900
+        }
+    }
+
+    @Model
+    final class Article {
+        @Attribute(.unique) var id: UUID
+        var guid        : String
+        var title       : String
+        var summary     : String?
+        var contentHTML : String?
+        var author      : String?
+        var published   : Date?
+        var link        : URL?
+        var isRead      : Bool
+        var isFavorite  : Bool
+        var feed        : Feed?
+
+        init() {
+            id         = UUID()
+            guid       = ""
+            title      = ""
+            isRead     = false
+            isFavorite = false
+        }
+    }
+
+    @Model
+    final class Folder {
+        @Attribute(.unique) var id: UUID
+        var name: String
+
+        @Relationship(deleteRule: .nullify, inverse: \Feed.folder)
+        var feeds: [Feed] = []
+
+        init() {
+            id   = UUID()
+            name = ""
+        }
+    }
+}
+
+enum NewsFireSchemaV2: VersionedSchema {
+    nonisolated static let versionIdentifier = Schema.Version(2, 0, 0)
 
     nonisolated static var models: [any PersistentModel.Type] {
         [Feed.self, Article.self, Folder.self]
@@ -24,10 +96,12 @@ enum NewsFireSchemaV1: VersionedSchema {
 
 enum NewsFireMigrationPlan: SchemaMigrationPlan {
     nonisolated static var schemas: [any VersionedSchema.Type] {
-        [NewsFireSchemaV1.self]
+        [NewsFireSchemaV1.self, NewsFireSchemaV2.self]
     }
 
-    nonisolated static var stages: [MigrationStage] { [] }
+    nonisolated static var stages: [MigrationStage] {
+        [.lightweight(fromVersion: NewsFireSchemaV1.self, toVersion: NewsFireSchemaV2.self)]
+    }
 }
 
 // MARK: - Storage
@@ -62,7 +136,7 @@ enum Storage {
 
     static func makeContainer() throws -> ModelContainer {
         let config = ModelConfiguration(url: storeURL)
-        return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV1.self),
+        return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                   migrationPlan: NewsFireMigrationPlan.self,
                                   configurations: config)
     }
@@ -92,7 +166,7 @@ enum Storage {
 
         do {
             let memory = ModelConfiguration(isStoredInMemoryOnly: true)
-            return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV1.self),
+            return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                       configurations: memory)
         } catch {
             fatalError("Could not create any model container: \(error)")

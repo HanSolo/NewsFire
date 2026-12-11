@@ -17,9 +17,11 @@ struct DigestView: View {
     @Query(sort: \Feed.title)  private var feeds   : [Feed]
 
     @AppStorage("digestPeriod")       private var periodRaw : String = DigestPeriod.day.rawValue
+    @AppStorage("speechEnabled")      private var speechEnabled : Bool = false
 
     @State private var scope : DigestScope
     @State private var model = DigestModel()
+    @State private var speaker = DigestSpeaker()
 
     /// Bumped whenever a setting changes, so the engine is looked up again while this window is open.
     @State private var settingsRevision = 0
@@ -91,7 +93,12 @@ struct DigestView: View {
             settingsRevision += 1
         }
         .task(id: reloadKey) {
+            speaker.stop()
             await reload(force: false)
+        }
+        .onDisappear { speaker.stop() }
+        .onChange(of: speechEnabled) { _, enabled in
+            if !enabled { speaker.stop() }
         }
     }
 
@@ -130,12 +137,49 @@ struct DigestView: View {
             if model.isWorking {
                 ProgressView().controlSize(.small)
             }
+            if speechEnabled {
+                speechControls
+            }
             Button {
                 Task { await reload(force: true) }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
             .disabled(model.isWorking)
+        }
+    }
+
+    // MARK: Speech
+
+    private var spokenText: String {
+        guard let result = model.result, !result.items.isEmpty else { return "" }
+        return DigestSpeaker.spokenText(for: result)
+    }
+
+    @ViewBuilder
+    private var speechControls: some View {
+        switch speaker.state {
+            case .idle:
+                Button {
+                    speaker.speak(spokenText)
+                } label: {
+                    Label("Read Aloud", systemImage: "speaker.wave.2")
+                }
+                .disabled(model.isWorking || spokenText.isEmpty)
+                .help("Read this digest aloud")
+
+            case .speaking, .paused:
+                Button {
+                    if speaker.state == .speaking { speaker.pause() } else { speaker.resume() }
+                } label: {
+                    Label(speaker.state == .speaking ? "Pause" : "Resume",
+                          systemImage: speaker.state == .speaking ? "pause.fill" : "play.fill")
+                }
+                Button {
+                    speaker.stop()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
         }
     }
 

@@ -18,6 +18,8 @@ struct HTMLContentView: NSViewRepresentable {
 
     @AppStorage("readerFont")     private var readerFont     : String = "serif"
     @AppStorage("readerFontSize") private var readerFontSize : Double = 17
+    /// Font of the article headline and of sub-headings inside the article.
+    @AppStorage("readerTitleFont") private var readerTitleFont : String = "sans"
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -49,9 +51,8 @@ struct HTMLContentView: NSViewRepresentable {
     // MARK: - HTML wrapper
 
     private func wrap(html: String) -> String {
-        let bodyFont = readerFont == "sans"
-            ? "-apple-system, BlinkMacSystemFont, sans-serif"
-            : "ui-serif, 'New York', Georgia, serif"
+        let bodyFont  = ReaderFonts.css(readerFont)
+        let titleFont = ReaderFonts.css(readerTitleFont)
         let size = min(max(readerFontSize, 13), 26)
 
         return """
@@ -88,7 +89,10 @@ struct HTMLContentView: NSViewRepresentable {
             margin-bottom: 10px;
           }
           .nf-head h1 {
-            font: 700 32px/1.15 -apple-system, BlinkMacSystemFont, sans-serif;
+            font-weight: 700;
+            font-size: 32px;
+            line-height: 1.15;
+            font-family: \(titleFont);
             letter-spacing: -0.01em;
             margin: 0 0 12px;
           }
@@ -101,7 +105,7 @@ struct HTMLContentView: NSViewRepresentable {
           }
           figure { margin: 20px 0; }
           figcaption { font: 12px -apple-system, sans-serif; opacity: 0.6; margin-top: 6px; }
-          h2, h3, h4 { font-family: -apple-system, BlinkMacSystemFont, sans-serif; line-height: 1.25; margin-top: 1.6em; }
+          h2, h3, h4 { font-family: \(titleFont); line-height: 1.25; margin-top: 1.6em; }
           a { color: #0a84ff; color: -apple-system-control-accent; text-decoration-color: rgba(127, 127, 127, 0.5); }
           pre, code {
             font-family: ui-monospace, SFMono-Regular, monospace;

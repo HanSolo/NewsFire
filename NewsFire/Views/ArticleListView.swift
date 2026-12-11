@@ -260,6 +260,8 @@ struct ArticleListView: View {
 
 struct ArticleRow: View {
     @AppStorage("rowDisplay") private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
+    @AppStorage("readerTitleFont") private var titleFont : String = "sans"
+    @AppStorage("readerFont")      private var textFont  : String = "serif"
     let article: Article
 
     @State private var thumbnail: URL?
@@ -296,15 +298,14 @@ struct ArticleRow: View {
                 .foregroundStyle(.secondary)
 
                 Text(article.title)
-                    .font(.headline)
-                    .fontWeight(article.isRead ? .medium : .semibold)
+                    .font(ReaderFonts.swiftUI(titleFont, size: 13).weight(article.isRead ? .semibold : .bold))
                     .foregroundStyle(article.isRead ? .secondary : .primary)
                     .lineLimit(3)
 
                 if rowDisplay == .detailed,
                    let summary = plainPreview(article), !summary.isEmpty {
                     Text(summary)
-                        .font(.subheadline)
+                        .font(ReaderFonts.swiftUI(textFont, size: 11).weight(.light))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -319,8 +320,9 @@ struct ArticleRow: View {
         .padding(.vertical, rowDisplay == .compact ? 3 : 6)
         .contentShape(Rectangle())
         .task(id: article.id) {
-            thumbnail = ArticleImage.firstURL(in: article.contentHTML ?? article.summary,
-                                              base: article.link ?? article.feed?.siteURL)
+            thumbnail = article.imageURL
+                ?? ArticleImage.firstURL(in: article.contentHTML ?? article.summary,
+                                         base: article.link ?? article.feed?.siteURL)
         }
     }
 

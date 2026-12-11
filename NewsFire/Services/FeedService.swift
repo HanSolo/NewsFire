@@ -17,6 +17,7 @@ nonisolated struct ParsedArticle {
     let summary     : String?
     let contentHTML : String?
     let author      : String?
+    var imageURL    : URL?
 }
 
 nonisolated struct ParsedFeed {
@@ -64,6 +65,11 @@ nonisolated enum FeedValidators {
                   let entry = all[url.absoluteString] else { return nil }
             return Entry(etag: entry["etag"], lastModified: entry["lastModified"])
         }
+    }
+
+    /// Forgets all validators, so the next sync downloads every feed in full again.
+    static func reset() {
+        lock.withLock { UserDefaults.standard.removeObject(forKey: defaultsKey) }
     }
 
     static func save(_ entry: Entry, for url: URL) {
@@ -199,7 +205,7 @@ nonisolated struct FeedService {
 
     private static func parseJSON(_ feed: JSONFeed) -> ParsedFeed {
         let articles = feed.items.map { item in
-            ParsedArticle(guid: item.id, title: item.title ?? "Untitled", link: item.url.flatMap(URL.init(string:)), published: item.datePublished ?? item.dateModified, summary: item.summary, contentHTML: item.contentHtml ?? item.contentText, author: item.authorName)
+            ParsedArticle(guid: item.id, title: item.title ?? "Untitled", link: item.url.flatMap(URL.init(string:)), published: item.datePublished ?? item.dateModified, summary: item.summary, contentHTML: item.contentHtml ?? item.contentText, author: item.authorName, imageURL: (item.imageURL ?? item.bannerImageURL).flatMap(URL.init(string:)))
         }
         return ParsedFeed(title: feed.title, siteURL: feed.homepageUrl.flatMap(URL.init(string:)), articles: articles)
     }
@@ -228,9 +234,12 @@ nonisolated struct JSONFeedItem: Decodable {
     let contentText   : String?
     let contentHtml   : String?
     let authorName    : String?
+    let imageURL      : String?
+    let bannerImageURL: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, url, summary, author, authors
+        case id, title, url, summary, author, authors, image
+        case bannerImage   = "banner_image"
         case datePublished = "date_published"
         case dateModified  = "date_modified"
         case contentText   = "content_text"
@@ -245,6 +254,8 @@ nonisolated struct JSONFeedItem: Decodable {
         summary       = try c.decodeIfPresent(String.self, forKey: .summary)
         contentText   = try c.decodeIfPresent(String.self, forKey: .contentText)
         contentHtml   = try c.decodeIfPresent(String.self, forKey: .contentHtml)
+        imageURL       = (try? c.decodeIfPresent(String.self, forKey: .image)) ?? nil
+        bannerImageURL = (try? c.decodeIfPresent(String.self, forKey: .bannerImage)) ?? nil
 
         // A malformed date must not make the whole feed unreadable.
         datePublished = (try? c.decodeIfPresent(Date.self, forKey: .datePublished)) ?? nil
@@ -309,6 +320,10 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
     private var itemSummary     : String?
     private var itemContent     : String?
     private var itemAuthor      : String?
+    private var itemImageURL    : URL?
+    private var itemImageWidth  : Int             = 0
+    private var itemVideoID     : String?          // yt:videoId in YouTube channel feeds
+    private var itemMediaText   : String?          // media:description
 
     // Atom specifics
     private var atomEntryID     : String?
@@ -384,6 +399,8 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
         default:
             break
         }
+
+        if inItem { collectImage(element: element, attributes: attributes) }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -434,6 +451,37 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
         }
     }
 
+    /// Picks the preview picture of an item: media:thumbnail, an image media:content or an
+    /// image enclosure. If several are offered, the widest one wins.
+    private func collectImage(element: String, attributes: [String: String]) {
+        guard let raw = attributes["url"], !raw.isEmpty else { return }
+        let type   = attributes["type"]?.lowercased()   ?? ""
+        let medium = attributes["medium"]?.lowercased() ?? ""
+
+        switch element {
+            case "media:thumbnail" :
+                break
+            case "media:content", "enclosure" :
+                guard medium == "image" || type.hasPrefix("image/") || Self.hasImageExtension(raw) else { return }
+            default :
+                return
+        }
+
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return }
+
+        let width = Int(attributes["width"] ?? "") ?? 0
+        if itemImageURL == nil || width > itemImageWidth {
+            itemImageURL   = url
+            itemImageWidth = width
+        }
+    }
+
+    private static func hasImageExtension(_ raw: String) -> Bool {
+        let path = (URL(string: raw)?.path ?? raw).lowercased()
+        return ["jpg", "jpeg", "png", "gif", "webp", "avif"].contains { path.hasSuffix("." + $0) }
+    }
+
     private func handleChannelEnd(element: String, name: String, text: String) {
         // Ignore namespaced look-alikes such as itunes:title or media:title.
         guard !element.contains(":") else { return }
@@ -467,6 +515,12 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
             if itemDate == nil { itemDate = parseDate(text) }
         case "description", "summary":
             if !prefixed, itemSummary == nil, !text.isEmpty { itemSummary = text }
+            if element == "media:description", itemMediaText == nil, !text.isEmpty { itemMediaText = text }
+        case "videoId":
+            if element == "yt:videoId", !text.isEmpty {
+                // Only the characters YouTube uses; the id ends up in a URL.
+                itemVideoID = String(text.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" })
+            }
         case "content":
             if !prefixed, itemContent == nil, !text.isEmpty { itemContent = text }
         case "encoded":
@@ -484,6 +538,8 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
         itemGUID    = nil; itemTitle    = nil; itemLink    = nil
         itemDate    = nil; itemSummary  = nil; itemContent = nil
         itemAuthor  = nil; atomEntryID  = nil
+        itemImageURL = nil; itemImageWidth = 0
+        itemVideoID  = nil; itemMediaText  = nil
     }
 
     private func flushItem() {
@@ -492,7 +548,55 @@ nonisolated final class RSSXMLParser: NSObject, XMLParserDelegate {
 
         let guid = (itemGUID?.isEmpty == false) ? itemGUID! : (atomEntryID ?? finalTitle)
 
-        articles.append(ParsedArticle(guid: guid, title: finalTitle, link: itemLink, published: itemDate, summary: itemSummary, contentHTML: itemContent, author: itemAuthor))
+        var summary = itemSummary
+        var content = itemContent
+        var image   = itemImageURL
+
+        // YouTube channel feeds have no description or content of their own: build a small page
+        // from the video's picture, its description and a link.
+        if let videoID = itemVideoID, !videoID.isEmpty {
+            let watch = itemLink ?? URL(string: "https://www.youtube.com/watch?v=\(videoID)")
+            if image   == nil { image   = URL(string: "https://i.ytimg.com/vi/\(videoID)/hqdefault.jpg") }
+            if summary == nil { summary = itemMediaText }
+            if content == nil {
+                content = Self.videoHTML(title: finalTitle, watchURL: watch, image: image, description: itemMediaText)
+            }
+        }
+
+        articles.append(ParsedArticle(guid: guid, title: finalTitle, link: itemLink, published: itemDate, summary: summary, contentHTML: content, author: itemAuthor, imageURL: image))
+    }
+
+    // MARK: Video entries
+
+    private static func videoHTML(title: String, watchURL: URL?, image: URL?, description: String?) -> String {
+        var html = ""
+        if let watchURL {
+            let link = escape(watchURL.absoluteString)
+            if let image {
+                html += "<p><a href=\"\(link)\"><img src=\"\(escape(image.absoluteString))\" alt=\"\(escape(title))\"></a></p>"
+            }
+            html += "<p><a href=\"\(link)\">▶ Watch on YouTube</a></p>"
+        }
+        if let description, !description.isEmpty {
+            let body = linkify(escape(description)).replacingOccurrences(of: "\n", with: "<br>")
+            html += "<p>\(body)</p>"
+        }
+        return html
+    }
+
+    private static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    /// Turns web addresses in (already escaped) text into links, without the trailing punctuation.
+    private static func linkify(_ escaped: String) -> String {
+        escaped.replacingOccurrences(
+            of: #"https?://[^\s<]*[^\s<.,;:!?)]"#,
+            with: "<a href=\"$0\">$0</a>",
+            options: .regularExpression)
     }
 
     private func parseDate(_ string: String) -> Date? {

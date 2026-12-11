@@ -39,7 +39,7 @@ E-mail: <span class="todo">[your e-mail address]</span></p>
 <p>NewsFire contacts the websites of the feeds you subscribe to. This is what any feed reader does, and it means the website operator can see your IP address and the request itself, as with any visit to their site.</p>
 <ul>
   <li><strong>Feeds</strong> are fetched directly from the publisher.</li>
-  <li><strong>Images, site icons and articles</strong> (including Reader View, which loads the full article page) are loaded directly from the publisher's site. Site icons come from the site itself, not from an icon service.</li>
+  <li><strong>Images, site icons and articles</strong> (including Reader View, which loads the full article page) are loaded directly from the publisher's site. Site icons come from the site itself, not from an icon service. For YouTube channel feeds, preview pictures are loaded from YouTube's image servers.</li>
   <li><strong>Embedded media</strong> in articles, such as YouTube or Vimeo videos, are loaded from those providers when an article that contains them is shown. They then apply their own privacy policies.</li>
 </ul>
 
@@ -50,6 +50,7 @@ E-mail: <span class="todo">[your e-mail address]</span></p>
   <li><strong>Ollama:</strong> the text is sent to the Ollama server address you enter. By default this is a server on your own Mac (localhost). If you enter another address, the text is sent to that server.</li>
   <li><strong>Anthropic, OpenAI or another OpenAI-compatible service:</strong> only after you add your own API key and confirm in Settings. When you open or refresh a digest, your Mac sends the headlines, the first lines of the articles in the digest (about 140 characters each) and the name of the selected group or feed to the service you chose, using your API key. The data goes directly from your Mac to that provider, not through me. The provider processes it under its own terms and privacy policy, and usage may be billed to your account with them.</li>
 </ul>
+<p><strong>Read aloud</strong> is optional and off by default. It uses the speech voices installed on your Mac; the text is not sent anywhere.</p>
 <p>You can switch the digest off or change the engine in Settings at any time. Removing an API key in Settings deletes it from the Keychain.</p>
 
 <h2>No tracking</h2>
