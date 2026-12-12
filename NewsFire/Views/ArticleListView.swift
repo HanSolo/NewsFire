@@ -31,6 +31,7 @@ struct ArticleListView: View {
     var onImportOPML : () -> Void = {}
     var onExportOPML : () -> Void = {}
     var onFollow     : (Article) -> Void = { _ in }
+    var onSaveSearch : (String) -> Void = { _ in }
 
     
     @Query(sort: \Article.published, order: .reverse)
@@ -55,6 +56,9 @@ struct ArticleListView: View {
     /// In "Unread": the story you opened stays in the list, although it counts as read now, until you
     /// open something else or leave the view. Without this the story would vanish at the first click.
     @State private var pinnedIDs       : Set<UUID>     = []
+    @State private var pendingGoto     : Date?
+    @State private var showingShortcuts: Bool          = false
+    @State private var showingDiagnostics: Bool        = false
 
     private var rowDisplay: RowDisplay {
         RowDisplay(rawValue: rowDisplayRaw) ?? .detailed
@@ -77,6 +81,13 @@ struct ArticleListView: View {
             case .topic(let id):
                 if let topic = TopicStore.topic(id) {
                     list = list.filter { TopicHaystacks.matches(topic, article: $0) }
+                } else {
+                    list = []
+                }
+            case .search(let id):
+                if let saved = SavedSearchStore.search(id) {
+                    let cutoff: Date? = SavedSearchMatcher.cutoff(for: saved)
+                    list = list.filter { SavedSearchMatcher.matches(saved, article: $0, cutoff: cutoff) }
                 } else {
                     list = []
                 }
@@ -161,10 +172,9 @@ struct ArticleListView: View {
                 }
             }
         }
-        // j and k move to the next and the previous article, like in many news readers.
-        .onKeyPress(characters: CharacterSet(charactersIn: "jk"), phases: .down) { press in
-            moveSelection(press.characters == "j" ? 1 : -1)
-            return .handled
+        // Single-key shortcuts, like in many news readers. See KeyboardShortcutsView for the list.
+        .onKeyPress(phases: .down) { (press: KeyPress) -> KeyPress.Result in
+            handleKey(press)
         }
         .onChange(of: selectedArticle) { _, article in
             guard let article else { return }
@@ -263,6 +273,13 @@ struct ArticleListView: View {
                     Button("Import Subscriptions…", systemImage: "square.and.arrow.down", action: onImportOPML)
                     Button("Export Subscriptions…", systemImage: "square.and.arrow.up", action: onExportOPML)
                     Divider()
+                    Button("Save Page…", systemImage: "arrow.down.doc") {
+                        NotificationCenter.default.post(name: .savePageRequested, object: nil)
+                    }
+                    Button("Save Current Search…", systemImage: "magnifyingglass") { onSaveSearch(searchText) }
+                        .disabled(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Divider()
+                    Button("Feed Diagnostics…", systemImage: "stethoscope") { showingDiagnostics = true }
                     Button("Settings…", systemImage: "gearshape") { openSettings() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -300,6 +317,15 @@ struct ArticleListView: View {
             } else {
                 markRead(readTogether(with: article))
             }
+        }
+        .sheet(isPresented: $showingDiagnostics) {
+            FeedDiagnosticsView(feeds: feeds)
+        }
+        .sheet(isPresented: $showingShortcuts) {
+            KeyboardShortcutsView()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showShortcutsRequested)) { (_: Notification) in
+            showingShortcuts = true
         }
         .sheet(isPresented: $showingAddFeed, onDismiss: { pendingFeedURL = nil }) {
             AddFeedView(initialURL: pendingFeedURL)
@@ -526,6 +552,14 @@ struct ArticleListView: View {
         }
     }
 
+    /// Marks everything above or below an article, in the order the list shows it, as read.
+    private func markRows(above: Bool, of article: Article) {
+        let rows: [Article] = visibleArticles()
+        guard let index = rows.firstIndex(where: { $0.id == article.id }) else { return }
+        let part: [Article] = above ? Array(rows[..<index]) : Array(rows[(index + 1)...])
+        markRead(part.map { (item: Article) -> UUID in item.id })
+    }
+
     private func toggleStory(_ leadID: UUID) {
         if expandedStories.contains(leadID) { expandedStories.remove(leadID) }
         else                                { expandedStories.insert(leadID) }
@@ -563,6 +597,8 @@ struct ArticleListView: View {
                     article.isFavorite.toggle()
                     try? context.save()
                 }
+                Button("Mark Articles Above as Read") { markRows(above: true, of: article) }
+                Button("Mark Articles Below as Read") { markRows(above: false, of: article) }
                 Button("Follow This Story…") {
                     onFollow(article)
                 }
@@ -611,6 +647,70 @@ struct ArticleListView: View {
             target = min(max(index + step, 0), rows.count - 1)
         }
         selectedArticle = rows[target]
+    }
+
+    // MARK: Keyboard
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        let blocked: EventModifiers = [.command, .control, .option]
+        guard press.modifiers.intersection(blocked).isEmpty else { return .ignored }
+
+        let key: String = press.characters
+
+        // "g" starts a two-key jump: g u (Unread), g f (Favorites), g a (All Articles).
+        if let started = pendingGoto {
+            pendingGoto = nil
+            if Date.now.timeIntervalSince(started) < 1.5 {
+                let targets: [String: String] = ["u": "unread", "f": "favorites", "a": "all"]
+                if let target = targets[key] {
+                    NotificationCenter.default.post(name: .goToRequested, object: nil, userInfo: ["target": target])
+                    return .handled
+                }
+            }
+        }
+
+        switch key {
+            case "j":
+                moveSelection(1)
+            case "k":
+                moveSelection(-1)
+            case "m":
+                toggleSelectedRead()
+            case "s":
+                toggleSelectedFavorite()
+            case "o", "v":
+                if let link = selectedArticle?.link { NSWorkspace.shared.open(link) }
+            case "r":
+                NotificationCenter.default.post(name: .readerCommandRequested, object: nil, userInfo: ["command": "toggleReader"])
+            case " ":
+                if press.modifiers.contains(.shift) {
+                    ReaderScroller.shared.scroll(forward: false, atEnd: { })
+                } else {
+                    ReaderScroller.shared.scroll(forward: true, atEnd: { moveSelection(1) })
+                }
+            case "/":
+                NotificationCenter.default.post(name: .focusSearchRequested, object: nil)
+            case "?":
+                showingShortcuts = true
+            case "g":
+                pendingGoto = Date.now
+            default:
+                return .ignored
+        }
+        return .handled
+    }
+
+    private func toggleSelectedRead() {
+        guard let article = selectedArticle else { return }
+        article.isRead.toggle()
+        try? context.save()
+        SyncManager.shared.publishSnapshot(context: context)
+    }
+
+    private func toggleSelectedFavorite() {
+        guard let article = selectedArticle else { return }
+        article.isFavorite.toggle()
+        try? context.save()
     }
 
     private func markAllRead() {

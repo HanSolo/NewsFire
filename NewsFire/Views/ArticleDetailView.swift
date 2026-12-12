@@ -22,11 +22,22 @@ struct ArticleDetailView: View {
     @State private var isLoading     : Bool    = false
     @State private var readerError   : String?
     @State private var isSavedOffline: Bool    = false
+    @State private var showingStyle  : Bool    = false
+    @State private var speaker       : DigestSpeaker = DigestSpeaker()
+
+    @AppStorage(ReaderStyle.themeKey) private var themeRaw : String = ReaderTheme.system.rawValue
+
+    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .system }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    if let color = theme.backgroundColor {
+                        color.ignoresSafeArea()
+                    }
+                }
 
             footer
                 .padding(.horizontal, 16)
@@ -36,6 +47,22 @@ struct ArticleDetailView: View {
         }
         .frame(minWidth: 420, minHeight: 300)
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingStyle.toggle()
+                } label: {
+                    Label("Text and Colors", systemImage: "textformat.size")
+                }
+                .help("Text and colors of the reader")
+                .popover(isPresented: $showingStyle, arrowEdge: .bottom) {
+                    Form {
+                        ReaderStyleControls()
+                    }
+                    .formStyle(.grouped)
+                    .frame(width: 380, height: 520)
+                }
+            }
+
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     toggleFavorite()
@@ -48,10 +75,24 @@ struct ArticleDetailView: View {
                 .help(article.isFavorite ? "Remove from Favorites (⇧⌘F)" : "Add to Favorites (⇧⌘F)")
             }
         }
+        // Keyboard commands from the article list (r: reader view, o: open the original).
+        .onReceive(NotificationCenter.default.publisher(for: .readerCommandRequested)) { (note: Notification) in
+            let command: String = (note.userInfo?["command"] as? String) ?? ""
+            switch command {
+                case "toggleReader":
+                    if article.link != nil { toggleReader() }
+                case "openOriginal":
+                    if let link = article.link { NSWorkspace.shared.open(link) }
+                default:
+                    break
+            }
+        }
         // Runs again for every newly selected article.
         .task(id: article.id) {
+            speaker.stop()
             await prepare()
         }
+        .onDisappear { speaker.stop() }
     }
 
     private func toggleFavorite() {
@@ -133,6 +174,15 @@ struct ArticleDetailView: View {
                 }
             }
 
+            Button {
+                toggleSpeech()
+            } label: {
+                Label(speaker.state == .idle ? "Read Aloud" : "Stop Reading",
+                      systemImage: speaker.state == .idle ? "speaker.wave.2" : "stop.fill")
+            }
+            .buttonStyle(.borderless)
+            .help(speaker.state == .idle ? "Read the article aloud" : "Stop reading aloud")
+
             if isSavedOffline {
                 Label("Saved offline", systemImage: "arrow.down.circle.fill")
                     .font(.caption)
@@ -156,11 +206,37 @@ struct ArticleDetailView: View {
         isLoading     = false
         isSavedOffline = ReaderStore.exists(article.id)
 
-        // Use the Reader View when the user always wants it, or when a full
-        // offline copy already exists (it is instant and shows more than the feed).
-        showingReader = article.link != nil && (alwaysReader || isSavedOffline)
+        // The feed can decide how its articles open; saved pages have no feed content at all.
+        var mode: FeedViewMode = article.feed.map { (feed: Feed) -> FeedViewMode in FeedViewMode.mode(for: feed.id) } ?? .standard
+        if article.feed?.isSavedPages == true { mode = .reader }
+
+        switch mode {
+            case .reader:
+                showingReader = article.link != nil
+            case .feedContent:
+                showingReader = false
+            case .standard:
+                // Use the Reader View when the user always wants it, or when a full
+                // offline copy already exists (it is instant and shows more than the feed).
+                showingReader = article.link != nil && (alwaysReader || isSavedOffline)
+        }
         if showingReader {
             await loadReader()
+        }
+    }
+
+    /// The HTML that is on screen, as the source of the spoken text.
+    private var shownHTML: String {
+        if showingReader { return readerHTML ?? "" }
+        if let content = article.contentHTML, !content.isEmpty { return content }
+        return article.summary ?? ""
+    }
+
+    private func toggleSpeech() {
+        if speaker.state == .idle {
+            speaker.speak(ArticleSpeech.text(title: article.title, html: shownHTML))
+        } else {
+            speaker.stop()
         }
     }
 

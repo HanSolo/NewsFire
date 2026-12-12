@@ -42,6 +42,23 @@ struct NewsFireApp: App {
             SyncManager.shared.publishSnapshot(context: context)
             OfflineLimit.enforce(context: context)
             OfflineArchiver.shared.onIdle = { OfflineLimit.enforce(context: context) }
+
+            // Started as a Login Item the app may have no window, so nothing else would update the feeds.
+            // Start the background updates here; the window asks for the same and finds them running.
+            let feeds: [Feed] = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
+            SyncManager.shared.reconcile(feeds: feeds, context: context)
+
+            // The Dock badge set during launch can be lost, so set it again once the app is running.
+            try? await Task.sleep(for: .seconds(2))
+            SyncManager.shared.publishSnapshot(context: context)
+        }
+
+        // After a start without network, the first updates wait for the connection; catch up when it returns.
+        Task { @MainActor in
+            for await _ in NotificationCenter.default.notifications(named: .networkReconnected) {
+                let feeds: [Feed] = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
+                await SyncManager.shared.syncAll(feeds: feeds, context: context)
+            }
         }
     }
 
@@ -66,6 +83,19 @@ struct NewsFireApp: App {
                                 NotificationCenter.default.post(name: .openArticleRequested, object: nil, userInfo: ["articleID": id])
                             }
                         }
+
+                        // newsfire://show/<kind>[/<id>] comes from the widgets and opens a list.
+                        if url.host == "show" {
+                            let parts: [String] = url.pathComponents.filter { (part: String) -> Bool in part != "/" }
+                            if let kind = parts.first {
+                                var info: [String: String] = ["kind": kind]
+                                if parts.count > 1 { info["id"] = parts[1] }
+                                Task {
+                                    try? await Task.sleep(for: .milliseconds(300))
+                                    NotificationCenter.default.post(name: .showSelectionRequested, object: nil, userInfo: info)
+                                }
+                            }
+                        }
                         return
                     }
 
@@ -86,8 +116,13 @@ struct NewsFireApp: App {
                     NotificationCenter.default.post(name: .addFeedRequested, object: nil)
                 }
                     .keyboardShortcut("n", modifiers: .command)
+                Button("Save Page…") {
+                    NotificationCenter.default.post(name: .savePageRequested, object: nil)
+                }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
             }
             DigestCommands()
+            ReaderCommands()
             HelpCommands()
         }
 

@@ -19,7 +19,8 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 - Rules: mute, favorite or notify by words in the title, summary or author, optionally per feed
 - Topics: follow a story or subject by words, with its own sidebar entry and optional notifications
 - Notifications per feed, Dock badge and an optional menu bar item
-- Widget (small, medium, large) with your latest unread headlines
+- Three widgets (small, medium, large): **Unread** (everything, or one group, topic or saved search that you choose),
+  **Counters** (unread numbers per group, topic, saved search or feed) and **Top Stories** (the stories most sources report on)
 - Shortcuts actions through App Intents
 - `feed://` and `feeds://` links open in NewsFire
 - OPML import and export
@@ -29,7 +30,10 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 - Engines: Apple Intelligence (on this Mac), Ollama (local or on your network), Anthropic, or any OpenAI-compatible server
 - Top stories: articles about the same event are grouped, even across feeds, and ranked by how many sources reported them. With an engine ready, the model decides what belongs together; without one, matching words do
 - Storage: offline articles are limited (default 1 GB, changeable in Settings), pictures to 300 MB; sizes are shown in Settings
-- Keyboard: j and k move to the next and previous article (click the list first), ⇧⌘F stars the open article, ⌥⌘A opens Ask Your Feeds
+- Saving and finding: Save Page (⌥⌘S) keeps any web page for offline reading, saved searches stay in the sidebar, Feed Diagnostics shows slow and failing feeds
+- Per feed: open articles in Reader View or in the feed's own content; Read Aloud for any article
+- Reading: five colour themes (System, Paper, Sepia, Slate, Night) that only change the article, text weight, size, line spacing, text width, paragraph spacing, hyphenation and justified text; all in Settings or in the Aa popover while reading
+- Keyboard (click the article list first): J/K next/previous, Space scrolls and moves on, M read, S favorite, R reader view, O original, / search, G then U/F/A to jump to Unread/Favorites/All, ? shows all shortcuts; ⌘+ ⌘- ⌘0 change the text size, ⇧⌘F stars the open article, ⌥⌘A opens Ask Your Feeds
 - Feeds that fail twice in a row are marked in the sidebar, with a bar at the bottom ("Details", "Try Again") and the reason in the feed's settings
 - "For you" in the digest: articles that match your followed topics or the words that stand out in your favorites (from about 8 starred articles), worked out on your Mac without AI; with an engine they also get room in the briefing
 - Ask Your Feeds (⌥⌘A, or the speech-bubble button): type a question; the model first reads the headlines of the last 7, 14 or 30 days to pick the relevant articles (in any language), then writes the answer from those articles only, with numbered citations that open the articles. Needs an engine; nothing is saved
@@ -79,6 +83,7 @@ Article text leaves your Mac for a digest only if you choose a cloud engine or a
 ## Widget troubleshooting
 
 - Open NewsFire once so it can save a snapshot of your unread headlines for the widget.
+- The widget data is rewritten about a second after the last change (sync, article read). Top stories are recalculated at most every ten minutes.
 - Check that the extension is enabled: `pluginkit -mAvv -i eu.hansolo.NewsFire.Widget`. A leading `+` means enabled; `pluginkit -e use -i eu.hansolo.NewsFire.Widget` enables it.
 - `killall chronod NotificationCenter` makes macOS reload widget data.
 - Two copies of the app with the same bundle identifier (for example an old build in `/Applications`) confuse macOS. Keep one.

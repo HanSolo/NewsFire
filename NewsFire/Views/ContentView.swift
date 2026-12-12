@@ -18,6 +18,7 @@ enum SidebarSelection: Hashable {
     case feed(UUID)
     case folder(UUID)
     case topic(UUID)
+    case search(UUID)
 }
 
 struct ContentView: View {
@@ -37,6 +38,7 @@ struct ContentView: View {
     /// Groups are closed at every start; only the ones opened in this session are listed here.
     @State private var expandedFolderIDs   : Set<UUID>         = []
     @State private var searchText          : String            = ""
+    @FocusState private var searchFocused  : Bool
     @State private var showingSyncProblems : Bool              = false
     @State private var showingStaleFeeds   : Bool              = false
 
@@ -45,6 +47,12 @@ struct ContentView: View {
     @State private var editingTopic        : FollowedTopic?
     @State private var editingTopicIsNew   : Bool              = false
     @State private var topicUnread         : [UUID: Int]       = [:]
+    /// Saved searches, their editor and how many unread articles each has.
+    @State private var searches            : [SavedSearch]     = SavedSearchStore.load()
+    @State private var editingSearch       : SavedSearch?
+    @State private var editingSearchIsNew  : Bool              = false
+    @State private var searchUnread        : [UUID: Int]       = [:]
+    @State private var showingSavePage     : Bool              = false
     @Query(filter: #Predicate<Article> { $0.isRead == false })
     private var unreadArticles: [Article]
 
@@ -56,12 +64,18 @@ struct ContentView: View {
         return types
     }()
     
+    private var allFeedIDs: [UUID] {
+        feeds.map { (feed: Feed) -> UUID in feed.id }
+    }
+
     private var unfiledFeeds: [Feed] {
         feeds.filter { $0.folder == nil }
     }
 
     
-    var body: some View {
+    /// The three columns and the sheets. `body` is split into four parts, because one long chain of
+    /// modifiers is too much for the type checker.
+    private var layout: some View {
         NavigationSplitView {
             sidebar
         } content: {
@@ -78,6 +92,9 @@ struct ContentView: View {
                                         },
                                         onFollow: { article in
                                             followStory(of: article)
+                                        },
+                                        onSaveSearch: { (text: String) in
+                                            saveCurrentSearch(text)
                                         })
             .navigationTitle(listTitle)
             .navigationSplitViewColumnWidth(min: 340, ideal: 420, max: 560)
@@ -97,8 +114,33 @@ struct ContentView: View {
                 saveTopic(saved)
             }
         }
+        .sheet(item: $editingSearch) { search in
+            SavedSearchEditorView(search: search, feeds: feeds, isNew: editingSearchIsNew) { saved in
+                saveSearch(saved)
+            }
+        }
+        .sheet(isPresented: $showingSavePage) {
+            SavePageView { (article: Article) in
+                if let feed = article.feed { selection = .feed(feed.id) }
+                selectedArticle = article
+            }
+        }
+    }
+
+    /// Alerts, the file importer and the counters.
+    private var dialogs: some View {
+        layout
+        .onReceive(NotificationCenter.default.publisher(for: .savePageRequested)) { (_: Notification) in
+            showingSavePage = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showSelectionRequested)) { (note: Notification) in
+            showSelection(from: note)
+        }
         .task(id: TopicCountKey(unread: unreadArticles.count, topics: topics)) {
             refreshTopicCounts()
+        }
+        .task(id: SearchCountKey(unread: unreadArticles.count, searches: searches)) {
+            refreshSearchCounts()
         }
         .alert("New Group", isPresented: $showingNewFolder) {
             TextField("Group name", text: $folderNameDraft)
@@ -130,7 +172,24 @@ struct ContentView: View {
         } message: {
             Text(importMessage ?? "")
         }
+    }
+
+    /// Search field, keyboard targets and the status bar at the bottom.
+    private var searchArea: some View {
+        dialogs
         .searchable(text: $searchText, prompt: "Search articles")
+        .searchFocused($searchFocused)
+        .onReceive(NotificationCenter.default.publisher(for: .focusSearchRequested)) { (_: Notification) in
+            searchFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goToRequested)) { (note: Notification) in
+            switch note.userInfo?["target"] as? String {
+                case "unread"    : selection = .unread
+                case "favorites" : selection = .favorites
+                case "all"       : selection = .all
+                default          : break
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !NetworkMonitor.shared.isOnline {
                 Label("Offline — showing saved articles", systemImage: "wifi.slash")
@@ -143,12 +202,16 @@ struct ContentView: View {
                 syncProblemBar
             }
         }
+    }
+
+    var body: some View {
+        searchArea
         // Catch up as soon as the connection is back.
         .onReceive(NotificationCenter.default.publisher(for: .networkReconnected)) { _ in
             Task { await SyncManager.shared.syncAll(feeds: feeds, context: context) }
         }
         .task { restartMonitoring() }
-        .onChange(of: feeds.map(\.id)) { _, _ in
+        .onChange(of: allFeedIDs) { (_: [UUID], _: [UUID]) in
             restartMonitoring()
         }
         // Opening an article marks it as read, whether it was picked with the
@@ -161,6 +224,21 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openArticleRequested)) { note in
             openArticle(from: note)
+        }
+    }
+
+    /// Shows the list a widget link points at.
+    private func showSelection(from note: Notification) {
+        let kind : String = note.userInfo?["kind"] as? String ?? ""
+        let id   : UUID?  = UUID(uuidString: note.userInfo?["id"] as? String ?? "")
+
+        switch kind {
+            case "unread" : selection = .unread
+            case "folder" : if let id { selection = .folder(id) }
+            case "topic"  : if let id { selection = .topic(id) }
+            case "search" : if let id { selection = .search(id) }
+            case "feed"   : if let id { selection = .feed(id) }
+            default       : break
         }
     }
 
@@ -263,6 +341,44 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .help("Follow a topic")
                     .accessibilityLabel("Follow a topic")
+                }
+            }
+
+            Section {
+                ForEach(searches) { search in
+                    Label {
+                        HStack {
+                            Text(search.name).lineLimit(1)
+                            Spacer(minLength: 8)
+                            CountBadge(count: searchUnread[search.id] ?? 0)
+                        }
+                    } icon: {
+                        Image(systemName: "magnifyingglass.circle.fill").foregroundStyle(.teal)
+                    }
+                    .tag(SidebarSelection.search(search.id))
+                    .contextMenu {
+                        Button("Edit…") {
+                            editingSearchIsNew = false
+                            editingSearch      = search
+                        }
+                        Button("Mark All as Read") { markSearchRead(search) }
+                        Divider()
+                        Button("Delete Search", role: .destructive) { deleteSearch(search) }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Searches")
+                    Spacer()
+                    Button {
+                        editingSearchIsNew = true
+                        editingSearch      = SavedSearch()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Save a search")
+                    .accessibilityLabel("Save a search")
                 }
             }
 
@@ -413,6 +529,7 @@ struct ContentView: View {
             case .feed(let id) : return feeds.first(where: { $0.id == id })?.title ?? "Feed"
             case .folder       : return "Group"
             case .topic(let id): return topics.first(where: { $0.id == id })?.name ?? "Topic"
+            case .search(let id): return searches.first(where: { $0.id == id })?.name ?? "Search"
             case .none         : return "Items"
         }
     }
@@ -494,6 +611,59 @@ struct ContentView: View {
         }
         .padding(14)
         .frame(width: 340, alignment: .leading)
+    }
+
+    // MARK: Saved searches
+
+    private struct SearchCountKey: Hashable {
+        let unread   : Int
+        let searches : [SavedSearch]
+    }
+
+    private func refreshSearchCounts() {
+        var counts: [UUID: Int] = [:]
+        for search in searches {
+            let cutoff: Date? = SavedSearchMatcher.cutoff(for: search)
+            var count: Int = 0
+            for article in unreadArticles where SavedSearchMatcher.matches(search, article: article, cutoff: cutoff) { count += 1 }
+            counts[search.id] = count
+        }
+        searchUnread = counts
+    }
+
+    private func saveSearch(_ search: SavedSearch) {
+        if let index = searches.firstIndex(where: { $0.id == search.id }) {
+            searches[index] = search
+        } else {
+            searches.append(search)
+        }
+        SavedSearchStore.save(searches)
+        selection = .search(search.id)
+    }
+
+    private func deleteSearch(_ search: SavedSearch) {
+        searches.removeAll { $0.id == search.id }
+        SavedSearchStore.save(searches)
+        if selection == .search(search.id) { selection = .unread }
+    }
+
+    private func markSearchRead(_ search: SavedSearch) {
+        let cutoff: Date? = SavedSearchMatcher.cutoff(for: search)
+        for article in unreadArticles where SavedSearchMatcher.matches(search, article: article, cutoff: cutoff) {
+            article.isRead = true
+        }
+        try? context.save()
+        SyncManager.shared.publishSnapshot(context: context)
+    }
+
+    /// "Save Current Search…": opens the editor with what is typed in the search field.
+    private func saveCurrentSearch(_ text: String) {
+        var search: SavedSearch = SavedSearch()
+        search.query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        search.name  = search.query
+        if case .feed(let id) = selection { search.feedID = id }
+        editingSearchIsNew = true
+        editingSearch      = search
     }
 
     // MARK: Followed topics
@@ -641,7 +811,7 @@ struct ContentView: View {
     }
     
     private func exportOPML() {
-        let success: Bool = OPMLExport.exportToDisk(folders: folders, feeds: feeds)
+        let success: Bool = OPMLExport.exportToDisk(folders: folders, feeds: feeds.filter { (feed: Feed) -> Bool in !feed.isSavedPages })
         if success {
             importMessage = "Subscriptions exported."
         }

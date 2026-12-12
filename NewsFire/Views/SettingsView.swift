@@ -18,11 +18,10 @@ struct SettingsView: View {
     @AppStorage("digestInterests")    private var digestInterests    : Bool = true
     @AppStorage("digestBackend")      private var digestBackend      : String = DigestBackend.apple.rawValue
     @AppStorage("rowDisplay")       private var rowDisplayRaw    : String = RowDisplay.detailed.rawValue
+    @AppStorage(RetentionSettings.maxArticlesKey) private var maxArticles : Int = 500
+    @AppStorage(RetentionSettings.readDaysKey)    private var readDays    : Int = 0
     @AppStorage("groupStories")     private var groupStories     : Bool   = false
 
-    @AppStorage("readerFont")     private var readerFont     : String = "serif"
-    @AppStorage("readerFontSize") private var readerFontSize : Double = 17
-    @AppStorage("readerTitleFont") private var readerTitleFont : String = "sans"
 
     @AppStorage("speechEnabled")   private var speechEnabled   : Bool   = false
     @AppStorage("speechVoiceID")   private var speechVoiceID   : String = ""
@@ -111,27 +110,10 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                ReaderFontPicker(title: "Title font", selection: $readerTitleFont)
-                ReaderFontPicker(title: "Text font",  selection: $readerFont)
-                Text("Any font installed on your Mac can be used, in the reader and in the article list (bold titles, light previews). Install more fonts with Font Book.")
+                ReaderStyleControls(showsPreview: true)
+                Text("Any font installed on your Mac can be used, in the reader and in the article list (bold titles, light previews). Install more fonts with Font Book. These settings only change the article; the rest of the window follows macOS. You can also change them while reading with the Aa button.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("The quick brown fox")
-                        .font(ReaderFonts.swiftUI(readerTitleFont, size: 22).weight(.bold))
-                    Text("jumps over the lazy dog, then reads the news.")
-                        .font(ReaderFonts.swiftUI(readerFont, size: readerFontSize))
-                }
-                .padding(.vertical, 4)
-                LabeledContent("Text size") {
-                    HStack {
-                        Slider(value: $readerFontSize, in: 14...24, step: 1)
-                            .frame(width: 160)
-                        Text("\(Int(readerFontSize)) pt")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
 
                 Picker("Article list", selection: $rowDisplayRaw) {
                     ForEach(RowDisplay.allCases) { display in
@@ -247,7 +229,17 @@ struct SettingsView: View {
 
                 LabeledContent("Article database uses",
                                value: ByteCountFormatter.string(fromByteCount: databaseBytes, countStyle: .file))
-                Text("Each feed keeps its newest 500 articles; older ones are removed once they are read, unless they are favorites.")
+                Picker("Each feed keeps up to", selection: $maxArticles) {
+                    ForEach(RetentionSettings.articleChoices, id: \.count) { choice in
+                        Text(choice.label).tag(choice.count)
+                    }
+                }
+                Picker("Remove read articles after", selection: $readDays) {
+                    ForEach(RetentionSettings.ageChoices, id: \.days) { choice in
+                        Text(choice.label).tag(choice.days)
+                    }
+                }
+                Text("Only read articles are removed, and the oldest first. Unread articles and favorites always stay.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

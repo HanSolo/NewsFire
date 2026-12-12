@@ -12,5 +12,7 @@ import SwiftUI
 struct NewsFireWidgetBundle: WidgetBundle {
     var body: some Widget {
         NewsFireWidget()
+        NewsFireCountsWidget()
+        NewsFireStoriesWidget()
     }
 }

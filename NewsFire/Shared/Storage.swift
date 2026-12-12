@@ -109,9 +109,10 @@ enum NewsFireMigrationPlan: SchemaMigrationPlan {
 enum Storage {
     /// Must match the App Group configured in BOTH targets'
     /// Signing & Capabilities exactly.
-    static let appGroupID: String = "group.eu.hansolo.NewsFire"
+    nonisolated static let appGroupID: String = "group.eu.hansolo.NewsFire"
 
-    static var appGroupContainer: URL? {
+    /// `nonisolated`: the widget's configuration queries read the snapshot file off the main actor.
+    nonisolated static var appGroupContainer: URL? {
         FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupID)
     }

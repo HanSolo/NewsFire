@@ -19,6 +19,10 @@ struct HelpCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .help) {
+            Button("Keyboard Shortcuts") {
+                NotificationCenter.default.post(name: .showShortcutsRequested, object: nil)
+            }
+            .keyboardShortcut("/", modifiers: .command)
             Divider()
             Button("Privacy Policy") { openURL(AppLinks.privacyEnglish) }
             Button("Datenschutzerklärung") { openURL(AppLinks.privacyGerman) }

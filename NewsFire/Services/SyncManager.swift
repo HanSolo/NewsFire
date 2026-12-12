@@ -14,9 +14,6 @@ import WidgetKit
 final class SyncManager {
     static let shared: SyncManager = SyncManager()
 
-    /// Newest articles kept per feed. Older articles are pruned, but only if
-    /// they are read and not marked as favorite.
-    private static let maxArticlesPerFeed: Int = 500
     /// A burst of new articles must not turn into a wall of notifications.
     private static let maxNotificationsPerSync: Int = 5
     /// How many feeds are fetched at the same time during "Sync all".
@@ -27,6 +24,7 @@ final class SyncManager {
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var inFlight: Set<UUID> = Set<UUID>()
+    private var snapshotTask: Task<Void, Never>?
 
     private init() {}
 
@@ -93,10 +91,16 @@ final class SyncManager {
     // MARK: Single feed sync
 
     func sync(feed: Feed, context: ModelContext) async {
+        // "Saved Pages" is not a real feed: there is nothing to fetch.
+        guard !feed.isSavedPages else { return }
         guard !inFlight.contains(feed.id) else { return }
         inFlight.insert(feed.id)
         defer { inFlight.remove(feed.id) }
         let feedID: UUID = feed.id
+
+        let started: ContinuousClock.Instant = ContinuousClock.now
+        var succeeded: Bool = false
+        defer { SyncStats.shared.record(feedID: feedID, started: started, succeeded: succeeded) }
 
         // The very first sync of a feed must not notify: every item looks "new".
         let isFirstSync: Bool = feed.lastSync == nil
@@ -105,6 +109,7 @@ final class SyncManager {
 
         do {
             let result: ParsedFeed? = try await FeedService.fetchForSync(url: feed.feedURL, conditional: conditional)
+            succeeded = true
 
             // The feed may have been deleted while the request was in flight.
             guard feed.modelContext != nil else { return }
@@ -197,14 +202,26 @@ final class SyncManager {
 
     // MARK: Retention
 
+    /// Removes read articles beyond the limit per feed, and read articles older than the chosen age.
+    /// Unread articles and favorites always stay.
     private func prune(feed: Feed, context: ModelContext) {
-        guard feed.articles.count > Self.maxArticlesPerFeed else { return }
+        guard !feed.isSavedPages else { return }
 
+        let limit: Int = RetentionSettings.maxArticles
+        let days: Int = RetentionSettings.readDays
+        guard feed.articles.count > limit || days > 0 else { return }
+
+        let cutoff: Date? = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: .now) : nil
         let newestFirst: [Article] = feed.articles.sorted {
             ($0.published ?? .distantPast) > ($1.published ?? .distantPast)
         }
-        for article in newestFirst.dropFirst(Self.maxArticlesPerFeed)
-        where article.isRead && !article.isFavorite {
+
+        for (index, article) in newestFirst.enumerated() where article.isRead && !article.isFavorite {
+            let beyondLimit: Bool = index >= limit
+            var tooOld: Bool = false
+            if let cutoff, let published = article.published { tooOld = published < cutoff }
+            guard beyondLimit || tooOld else { continue }
+
             ReaderStore.remove(article.id)
             context.delete(article)
         }
@@ -224,22 +241,43 @@ final class SyncManager {
 
     // MARK: Widget snapshot
 
+    /// Updates the Dock badge at once and rewrites the widget data a moment later. Many calls in a row
+    /// (a sync, several articles read) lead to one rewrite.
     func publishSnapshot(context: ModelContext) {
+        let countDescriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate { !$0.isRead })
+        let unreadCount: Int = (try? context.fetchCount(countDescriptor)) ?? 0
+        updateDockBadge(unreadCount: unreadCount)
+
+        snapshotTask?.cancel()
+        snapshotTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            writeSnapshot(context: context)
+        }
+    }
+
+    private func writeSnapshot(context: ModelContext) {
         let descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(
             predicate: #Predicate { !$0.isRead },
             sortBy: [SortDescriptor(\Article.published, order: .reverse)])
 
         let unread: [Article] = (try? context.fetch(descriptor)) ?? []
+        let built: (sections: [WidgetSection], counts: [WidgetCount]) = WidgetSnapshotBuilder.build(unread: unread, context: context)
+
+        // Starts the calculation of the top stories if the last one is older than ten minutes.
+        WidgetStories.shared.refreshIfNeeded(unread: unread, context: context)
 
         let snapshot: WidgetSnapshot = WidgetSnapshot(
             generatedAt: .now,
-            articles: unread.prefix(20).map { article in
-                WidgetArticle(id: article.id.uuidString, title: article.title, feedTitle: article.feed?.title ?? "", linkString: article.link?.absoluteString)
-            })
+            articles: WidgetSnapshotBuilder.widgetArticles(unread, limit: 20),
+            totalUnread: unread.count,
+            sections: built.sections,
+            counts: built.counts,
+            stories: WidgetStories.shared.stories)
 
         WidgetSnapshotStore.save(snapshot)
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshotStore.widgetKind)
-
-        updateDockBadge(unreadCount: unread.count)
+        for kind in WidgetSnapshotStore.allKinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
     }
 }

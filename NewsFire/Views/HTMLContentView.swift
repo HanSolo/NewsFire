@@ -16,10 +16,19 @@ struct HTMLContentView: NSViewRepresentable {
     /// Used as the base URL so relative image/link URLs resolve.
     var baseURL: URL? = nil
 
-    @AppStorage("readerFont")     private var readerFont     : String = "serif"
-    @AppStorage("readerFontSize") private var readerFontSize : Double = 17
+    @AppStorage(ReaderStyle.fontKey)             private var readerFont       : String = "serif"
+    @AppStorage(ReaderStyle.sizeKey)             private var readerFontSize   : Double = ReaderStyle.defaultSize
     /// Font of the article headline and of sub-headings inside the article.
-    @AppStorage("readerTitleFont") private var readerTitleFont : String = "sans"
+    @AppStorage(ReaderStyle.titleFontKey)        private var readerTitleFont  : String = "sans"
+    @AppStorage(ReaderStyle.themeKey)            private var themeRaw         : String = ReaderTheme.system.rawValue
+    @AppStorage(ReaderStyle.weightKey)           private var weight           : Int    = ReaderStyle.defaultWeight
+    @AppStorage(ReaderStyle.lineHeightKey)       private var lineHeight       : Double = ReaderStyle.defaultLineHeight
+    @AppStorage(ReaderStyle.widthKey)            private var textWidth        : Double = ReaderStyle.defaultWidth
+    @AppStorage(ReaderStyle.paragraphSpacingKey) private var paragraphSpacing : Double = ReaderStyle.defaultParagraphSpacing
+    @AppStorage(ReaderStyle.hyphenateKey)        private var hyphenate        : Bool   = false
+    @AppStorage(ReaderStyle.justifyKey)          private var justify          : Bool   = false
+
+    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .system }
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration: WKWebViewConfiguration = WKWebViewConfiguration()
@@ -27,6 +36,7 @@ struct HTMLContentView: NSViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView: WKWebView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
+        ReaderScroller.shared.webView = webView
 
         // Neutral background that follows the system appearance.
         if #available(macOS 12.0, *) {
@@ -38,6 +48,9 @@ struct HTMLContentView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {
         // Only reload when the content actually changed — otherwise
         // every SwiftUI redraw would reload the page and flicker images.
+        if #available(macOS 12.0, *) {
+            nsView.underPageBackgroundColor = theme.nsBackground ?? NSColor.clear
+        }
         let page: String = wrap(html: html)
         guard context.coordinator.lastHTML != page else { return }
         context.coordinator.lastHTML = page
@@ -54,10 +67,14 @@ struct HTMLContentView: NSViewRepresentable {
         let bodyFont: String = ReaderFonts.css(readerFont)
         let titleFont: String = ReaderFonts.css(readerTitleFont)
         let size: Double = min(max(readerFontSize, 13), 26)
+        let lineHeightValue: Double = min(max(lineHeight, 1.2), 2.2)
+        let widthValue: Int = Int(min(max(textWidth, 400), 1200))
+        let language: String = hyphenate ? ReaderStyle.language(of: html) : "en"
+        let extra: String = ReaderStyle.extraCSS(theme: theme, weight: weight, paragraphSpacing: paragraphSpacing, hyphenate: hyphenate, justify: justify)
 
         return """
         <!DOCTYPE html>
-        <html>
+        <html lang="\(language)">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -70,12 +87,13 @@ struct HTMLContentView: NSViewRepresentable {
             background: transparent;
             font-family: \(bodyFont);
             font-size: \(size)px;
-            line-height: 1.6;
+            line-height: \(lineHeightValue);
+            font-weight: \(weight);
             word-wrap: break-word;
             overflow-wrap: break-word;
           }
           .nf-page {
-            max-width: 700px;
+            max-width: \(widthValue)px;
             margin: 0 auto;
             padding: 36px 28px 120px;
           }
@@ -123,6 +141,7 @@ struct HTMLContentView: NSViewRepresentable {
             border-left: 3px solid rgba(127, 127, 127, 0.4);
             opacity: 0.85;
           }
+        \(extra)
         </style>
         </head>
         <body><div class="nf-page">\(html)</div></body>

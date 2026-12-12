@@ -18,6 +18,7 @@ struct FeedSettingsView: View {
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var httpsMessage: String?
     @State private var checkingHTTPS: Bool = false
+    @State private var viewMode: FeedViewMode = .standard
 
     private let soundChoices: [(label: String, value: String?)] = [
         ("Default", nil),
@@ -104,6 +105,20 @@ struct FeedSettingsView: View {
                     }
                 }
 
+                Section("Reading") {
+                    Picker("Open articles in", selection: $viewMode) {
+                        ForEach(FeedViewMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .onChange(of: viewMode) { _, newMode in
+                        FeedViewMode.set(newMode, for: feed.id)
+                    }
+                    Text("Reader View downloads the full article from the website. It helps with feeds that only send a short teaser.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Offline reading") {
                     Toggle("Download full articles", isOn: Binding(
                         get: { OfflineFeeds.isEnabled(feed.id) },
@@ -154,6 +169,7 @@ struct FeedSettingsView: View {
             .padding()
         }
         .frame(minWidth: 460, minHeight: 420)
+        .onAppear { viewMode = FeedViewMode.mode(for: feed.id) }
     }
 
     /// Checks that the same address works over https and, if so, switches the feed to it.

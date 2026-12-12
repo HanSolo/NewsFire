@@ -4,28 +4,56 @@
 //
 //  Created by Gerrit Grunwald on 09.12.26.
 //
+//  Three widgets: "Unread" (all unread articles, or one group, topic or saved search; the user picks),
+//  "Counters" (groups, topics, searches or feeds with their unread numbers) and "Top Stories".
+//  Both the app and the widget extension compile this file and HeadlineProvider.swift.
+//
 
 import Foundation
 import WidgetKit
 import SwiftUI
+import AppIntents
 
-struct HeadlineEntry: TimelineEntry {
-    let date: Date
-    let articles: [WidgetArticle]
-    /// Set when there is something to explain instead of "All caught up".
-    var note: String? = nil
-}
+// MARK: - Widgets
 
 struct NewsFireWidget: Widget {
-    let kind: String = WidgetSnapshotStore.widgetKind
+    let kind: String = WidgetSnapshotStore.sourceKind
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: HeadlineProvider()) { entry in
-            HeadlineWidgetView(entry: entry)
+        AppIntentConfiguration(kind: kind, intent: SourceWidgetIntent.self, provider: SourceProvider()) { (entry: SourceEntry) in
+            SourceWidgetView(entry: entry)
                 .containerBackground(for: .widget) { WidgetBackdrop() }
         }
-        .configurationDisplayName("Unread Headlines")
-        .description("Your latest unread articles.")
+        .configurationDisplayName("Unread")
+        .description("Unread articles from everything, or from one group, topic or saved search.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct NewsFireCountsWidget: Widget {
+    let kind: String = WidgetSnapshotStore.countsKind
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: kind, intent: CountsWidgetIntent.self, provider: CountsProvider()) { (entry: CountsEntry) in
+            CountsWidgetView(entry: entry)
+                .containerBackground(for: .widget) { WidgetBackdrop() }
+        }
+        .configurationDisplayName("Counters")
+        .description("How many unread articles each group, topic, saved search or feed has.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct NewsFireStoriesWidget: Widget {
+    let kind: String = WidgetSnapshotStore.storiesKind
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: StoriesProvider()) { (entry: StoriesEntry) in
+            StoriesWidgetView(entry: entry)
+                .containerBackground(for: .widget) { WidgetBackdrop() }
+        }
+        .configurationDisplayName("Top Stories")
+        .description("The stories that the most sources are reporting on right now.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -42,76 +70,96 @@ struct WidgetBackdrop: View {
     }
 }
 
-struct HeadlineWidgetView: View {
-    @Environment(\.widgetFamily) private var family
-    let entry: HeadlineEntry
+// MARK: - Entries
 
-    private var limit: Int {
-        switch family {
-        case .systemSmall  : 2
-        case .systemMedium : 4
-        default            : 9
-        }
-    }
+struct SourceEntry: TimelineEntry {
+    let date    : Date
+    let section : WidgetSection?
+    /// Set when there is something to explain instead of the articles.
+    var note    : String? = nil
+}
+
+struct CountsEntry: TimelineEntry {
+    let date  : Date
+    let title : String
+    let rows  : [WidgetCount]
+    let total : Int
+    var note  : String? = nil
+}
+
+struct StoriesEntry: TimelineEntry {
+    let date    : Date
+    let stories : [WidgetStory]
+    var note    : String? = nil
+}
+
+// MARK: - Shared pieces
+
+private let widgetAccent: Color = Color(red: 255/255, green: 181/255, blue: 46/255)
+
+struct WidgetCountPill: View {
+    let count: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-
-            if entry.articles.isEmpty {
-                Spacer(minLength: 0)
-                VStack(spacing: 6) {
-                    Image(systemName: entry.note == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.title2)
-                        .foregroundStyle(Color(red: 255/255, green: 181/255, blue: 46/255))
-                    Text(entry.note ?? "All caught up")
-                        .font(entry.note == nil ? .headline : .caption)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                Spacer(minLength: 0)
-            } else {
-                ForEach(entry.articles.prefix(limit)) { article in
-                    articleRow(article)
-                }
-            }
-            Spacer(minLength: 0)
-
-        }
+        Text("\(count)")
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.white.opacity(0.16), in: Capsule())
     }
+}
 
-    private var header: some View {
+struct WidgetHeader: View {
+    let title : String
+    let count : Int
+
+    var body: some View {
         HStack(spacing: 6) {
             WidgetIconTile(size: 20)
-            Text("NewsFire")
+            Text(title)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.white)
+                .lineLimit(1)
             Spacer(minLength: 0)
-            if !entry.articles.isEmpty {
-                Text("\(entry.articles.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.16), in: Capsule())
-            }
+            if count > 0 { WidgetCountPill(count: count) }
         }
     }
+}
 
-    @ViewBuilder
-    private func articleRow(_ article: WidgetArticle) -> some View {
+struct WidgetEmptyState: View {
+    let note: String?
+    var message: String = "All caught up"
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: note == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.title2)
+                .foregroundStyle(widgetAccent)
+            Text(note ?? message)
+                .font(note == nil ? .headline : .caption)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A headline with the flame-coloured bar; a tap opens the article in NewsFire.
+struct WidgetHeadlineRow: View {
+    let article   : WidgetArticle
+    var lineLimit : Int = 2
+
+    var body: some View {
         if let link = article.appURL {
-            Link(destination: link) {
-                rowContent(article)
-            }
-            .buttonStyle(.plain)
+            Link(destination: link) { content }
+                .buttonStyle(.plain)
         } else {
-            rowContent(article)
+            content
         }
     }
 
-    private func rowContent(_ article: WidgetArticle) -> some View {
+    private var content: some View {
         HStack(alignment: .top, spacing: 8) {
             Capsule()
                 .fill(LinearGradient(colors: [
@@ -125,7 +173,7 @@ struct HeadlineWidgetView: View {
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(.white)
-                    .lineLimit(2)
+                    .lineLimit(lineLimit)
                     .multilineTextAlignment(.leading)
 
                 if !article.feedTitle.isEmpty {
@@ -138,6 +186,241 @@ struct HeadlineWidgetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Unread widget
+
+struct SourceWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: SourceEntry
+
+    var body: some View {
+        if let section = entry.section {
+            content(section)
+                .widgetURL(section.appURL)
+        } else {
+            WidgetEmptyState(note: entry.note)
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ section: WidgetSection) -> some View {
+        switch family {
+            case .systemSmall  : small(section)
+            case .systemMedium : medium(section)
+            default            : large(section)
+        }
+    }
+
+    private func bigNumber(_ section: WidgetSection) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text("\(section.unread)")
+                .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
+            Text("unread")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+        }
+    }
+
+    private func title(_ section: WidgetSection) -> some View {
+        HStack(spacing: 6) {
+            WidgetIconTile(size: 18)
+            Text(section.name)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func small(_ section: WidgetSection) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            title(section)
+            if section.unread == 0 {
+                WidgetEmptyState(note: nil)
+            } else {
+                bigNumber(section)
+                if let first = section.articles.first {
+                    WidgetHeadlineRow(article: first, lineLimit: 3)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func medium(_ section: WidgetSection) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                title(section)
+                if section.unread > 0 { bigNumber(section) }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 118, alignment: .leading)
+
+            if section.unread == 0 {
+                WidgetEmptyState(note: nil)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(section.articles.prefix(3))) { (article: WidgetArticle) in
+                        WidgetHeadlineRow(article: article, lineLimit: 2)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private func large(_ section: WidgetSection) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WidgetHeader(title: section.name, count: section.unread)
+            if section.unread == 0 {
+                WidgetEmptyState(note: nil)
+            } else {
+                ForEach(Array(section.articles.prefix(7))) { (article: WidgetArticle) in
+                    WidgetHeadlineRow(article: article, lineLimit: 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+// MARK: - Counters widget
+
+struct CountsWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: CountsEntry
+
+    private var limit: Int {
+        switch family {
+            case .systemSmall  : 4
+            case .systemMedium : 6
+            default            : 12
+        }
+    }
+
+    private var nameFont: Font {
+        family == .systemLarge ? Font.subheadline.weight(.semibold) : Font.caption.weight(.semibold)
+    }
+
+    private var columns: [GridItem] {
+        if family == .systemSmall { return [GridItem(.flexible())] }
+        return [GridItem(.flexible(), spacing: 16, alignment: .leading), GridItem(.flexible(), alignment: .leading)]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WidgetHeader(title: entry.title, count: entry.total)
+
+            if entry.rows.isEmpty {
+                WidgetEmptyState(note: entry.note)
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: family == .systemLarge ? 12 : 8) {
+                    ForEach(Array(entry.rows.prefix(limit))) { (row: WidgetCount) in
+                        countRow(row)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .widgetURL(WidgetLink.show(kind: "unread", id: nil))
+    }
+
+    @ViewBuilder
+    private func countRow(_ row: WidgetCount) -> some View {
+        if let url = row.appURL {
+            Link(destination: url) { countLabel(row) }
+                .buttonStyle(.plain)
+        } else {
+            countLabel(row)
+        }
+    }
+
+    private func countLabel(_ row: WidgetCount) -> some View {
+        HStack(spacing: 6) {
+            Text(row.name)
+                .font(nameFont)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            WidgetCountPill(count: row.unread)
+        }
+    }
+}
+
+// MARK: - Top Stories widget
+
+struct StoriesWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: StoriesEntry
+
+    private var limit: Int {
+        switch family {
+            case .systemSmall  : 2
+            case .systemMedium : 3
+            default            : 6
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WidgetHeader(title: "Top Stories", count: 0)
+
+            if entry.stories.isEmpty {
+                WidgetEmptyState(note: entry.note, message: "No big story right now")
+            } else {
+                ForEach(Array(entry.stories.prefix(limit))) { (story: WidgetStory) in
+                    storyRow(story)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func storyRow(_ story: WidgetStory) -> some View {
+        if let url = story.appURL {
+            Link(destination: url) { storyLabel(story) }
+                .buttonStyle(.plain)
+        } else {
+            storyLabel(story)
+        }
+    }
+
+    private func storyLabel(_ story: WidgetStory) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Capsule()
+                .fill(LinearGradient(colors: [
+                    Color(red: 255/255, green: 122/255, blue: 26/255),
+                    Color(red: 212/255, green: 20/255, blue: 90/255)
+                ], startPoint: .top, endPoint: .bottom))
+                .frame(width: 3)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(story.title)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.white)
+                    .lineLimit(family == .systemSmall ? 3 : 2)
+                    .multilineTextAlignment(.leading)
+
+                Text(detail(story))
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func detail(_ story: WidgetStory) -> String {
+        let sources: String = story.sourceCount == 1 ? "1 source" : "\(story.sourceCount) sources"
+        return "\(sources) · \(story.articleCount) articles"
     }
 }
 

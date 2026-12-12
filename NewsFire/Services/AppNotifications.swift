@@ -16,6 +16,25 @@ extension Notification.Name {
 
     /// Posted when the network comes back after being offline.
     static let networkReconnected: Notification.Name = Notification.Name("eu.hansolo.NewsFire.networkReconnected")
+
+    /// Keyboard commands for the open article. userInfo["command"] is "toggleReader" or "openOriginal".
+    static let readerCommandRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.readerCommandRequested")
+
+    /// Shows the list of keyboard shortcuts.
+    static let showShortcutsRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.showShortcutsRequested")
+
+    /// Moves the keyboard focus to the search field.
+    static let focusSearchRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.focusSearchRequested")
+
+    /// Opens the "Save a Page" sheet.
+    static let savePageRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.savePageRequested")
+
+    /// Jumps to a list in the sidebar. userInfo["target"] is "unread", "favorites" or "all".
+    static let goToRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.goToRequested")
+
+    /// A widget link: shows a group, topic, saved search or feed. userInfo["kind"] is "unread", "folder",
+    /// "topic", "search" or "feed"; userInfo["id"] is the UUID string (not for "unread").
+    static let showSelectionRequested: Notification.Name = Notification.Name("eu.hansolo.NewsFire.showSelectionRequested")
 }
 
 /// Gives App Intents access to the app's model container.
