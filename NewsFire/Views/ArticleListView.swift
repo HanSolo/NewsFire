@@ -41,6 +41,8 @@ struct ArticleListView: View {
 
     @AppStorage("rowDisplay") private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
     @AppStorage("groupStories") private var groupStories: Bool = false
+    /// Hides the read articles in every list but "Unread", which only shows unread articles anyway.
+    @AppStorage("showOnlyUnread") private var onlyUnread: Bool = false
     // Read here so the list reacts when the digest engine settings change.
     @AppStorage("aiSummariesEnabled") private var aiEnabled  : Bool   = false
     @AppStorage("digestBackend")      private var backendRaw : String = ""
@@ -65,6 +67,12 @@ struct ArticleListView: View {
     }
     
     
+    /// The unread filter does nothing in the "Unread" list, where every article is unread anyway.
+    private var isUnreadList: Bool {
+        if case .unread = selection { return true }
+        return false
+    }
+
     private var articles: [Article] {
         var list: [Article] = allArticles
 
@@ -92,6 +100,10 @@ struct ArticleListView: View {
                     list = []
                 }
             default         : break
+        }
+
+        if onlyUnread && !isUnreadList {
+            list = list.filter { !$0.isRead || pinnedIDs.contains($0.id) }
         }
 
         let query: String = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -197,7 +209,12 @@ struct ArticleListView: View {
         .scrollContentBackground(.hidden)
         .overlay {
             if list.isEmpty {
-                ContentUnavailableView("No Articles",systemImage: "tray",description: Text("Add a feed from the sidebar to get started."))
+                if onlyUnread && !isUnreadList {
+                    ContentUnavailableView("No Unread Articles", systemImage: "checkmark.circle",
+                                           description: Text("Everything here has been read. Turn off the unread filter to see read articles."))
+                } else {
+                    ContentUnavailableView("No Articles",systemImage: "tray",description: Text("Add a feed from the sidebar to get started."))
+                }
             }
         }
         .toolbar {
@@ -247,6 +264,12 @@ struct ArticleListView: View {
                 }
                 .help(rowDisplay == .compact ? "Show previews" : "Show titles only")
                 .accessibilityLabel(rowDisplay == .compact ? "Show previews" : "Show titles only")
+                Toggle(isOn: $onlyUnread) {
+                    Image(systemName: onlyUnread ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
+                .disabled(isUnreadList)
+                .help(onlyUnread ? "Show read and unread articles" : "Show only unread articles")
+                .accessibilityLabel(onlyUnread ? "Show read and unread articles" : "Show only unread articles")
                 // The sparkles variant means that an AI engine is ready and also matches by meaning.
                 Toggle(isOn: $groupStories) {
                     Image(systemName: aiReady ? "sparkles.rectangle.stack" : "square.stack.3d.up")
