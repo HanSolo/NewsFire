@@ -17,6 +17,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "4F98E4AF30C96E91008FF10B"
                BuildableName = "NewsFire.app"
+               BlueprintName = "NewsFire"
                ReferencedContainer = "container:NewsFire.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -46,6 +47,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4F98E4AF30C96E91008FF10B"
             BuildableName = "NewsFire.app"
+            BlueprintName = "NewsFire"
             ReferencedContainer = "container:NewsFire.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -62,6 +64,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4F98E4AF30C96E91008FF10B"
             BuildableName = "NewsFire.app"
+            BlueprintName = "NewsFire"
             ReferencedContainer = "container:NewsFire.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
