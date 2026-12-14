@@ -20,6 +20,7 @@ struct NewsFireApp: App {
             container = try Storage.makeContainer()
         } catch {
             container = Storage.makeFallbackContainer()
+            AppContainer.isFallback = true
         }
         AppContainer.main = container
 
@@ -42,6 +43,8 @@ struct NewsFireApp: App {
             SyncManager.shared.publishSnapshot(context: context)
             OfflineLimit.enforce(context: context)
             OfflineArchiver.shared.onIdle = { OfflineLimit.enforce(context: context) }
+
+            CloudSync.shared.startIfEnabled(context: context)
 
             // Started as a Login Item the app may have no window, so nothing else would update the feeds.
             // Start the background updates here; the window asks for the same and finds them running.

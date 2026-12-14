@@ -40,6 +40,8 @@ extension Notification.Name {
 /// Gives App Intents access to the app's model container.
 enum AppContainer {
     static var main: ModelContainer?
+    /// True when the database could not be opened and the app started with an empty one. iCloud sync stays off then.
+    static var isFallback: Bool = false
 }
 
 enum FeedURL {

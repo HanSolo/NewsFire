@@ -18,6 +18,7 @@ struct SettingsView: View {
     @AppStorage("digestInterests")    private var digestInterests    : Bool = true
     @AppStorage("digestBackend")      private var digestBackend      : String = DigestBackend.apple.rawValue
     @AppStorage("rowDisplay")       private var rowDisplayRaw    : String = RowDisplay.detailed.rawValue
+    @AppStorage(CloudSync.enabledKey) private var cloudEnabled   : Bool   = false
     @AppStorage("listTitleSize")    private var listTitleSize    : Double = 13
     @AppStorage("listTextSize")     private var listTextSize     : Double = 11
     @AppStorage(RetentionSettings.maxArticlesKey) private var maxArticles : Int = 500
@@ -202,6 +203,26 @@ struct SettingsView: View {
                         }
                     }
                 }
+            }
+
+            Section("iCloud") {
+                Toggle("Sync feeds and read articles with iCloud (beta)", isOn: $cloudEnabled)
+                    .onChange(of: cloudEnabled) { _, enabled in
+                        CloudSync.shared.setEnabled(enabled, context: context)
+                    }
+
+                if cloudEnabled {
+                    LabeledContent("Status", value: CloudSync.shared.status)
+                    if let last = CloudSync.shared.lastSync {
+                        LabeledContent("Last sync", value: last.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    Button("Sync Now") { CloudSync.shared.syncNow() }
+                        .disabled(!CloudSync.shared.isOn)
+                }
+
+                Text("Keeps your feeds, their groups and the articles you have read the same on all your Macs that use this iCloud account. Articles themselves are not uploaded; each Mac downloads them from the feeds. An article that you mark as unread again is not synced. Feeds are matched by their address and groups by their name. Turn this on for every Mac, and use the same version of NewsFire everywhere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Offline and storage") {

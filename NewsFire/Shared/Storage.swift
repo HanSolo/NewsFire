@@ -136,7 +136,9 @@ enum Storage {
     }
 
     static func makeContainer() throws -> ModelContainer {
-        let config: ModelConfiguration = ModelConfiguration(url: storeURL)
+        // With the iCloud capability SwiftData would otherwise try to mirror the whole database into CloudKit
+        // (`.automatic`), which the model cannot do (unique attributes). The sync is done by CloudSync instead.
+        let config: ModelConfiguration = ModelConfiguration(url: storeURL, cloudKitDatabase: .none)
         return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                   migrationPlan: NewsFireMigrationPlan.self,
                                   configurations: config)
@@ -166,7 +168,7 @@ enum Storage {
         }
 
         do {
-            let memory: ModelConfiguration = ModelConfiguration(isStoredInMemoryOnly: true)
+            let memory: ModelConfiguration = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             return try ModelContainer(for: Schema(versionedSchema: NewsFireSchemaV2.self),
                                       configurations: memory)
         } catch {

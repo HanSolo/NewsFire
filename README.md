@@ -19,6 +19,7 @@ NewsFire keeps your subscriptions and articles on your Mac. It can write a short
 - Rules: mute, favorite or notify by words in the title, summary or author, optionally per feed
 - Topics: follow a story or subject by words, with its own sidebar entry and optional notifications
 - Notifications per feed, Dock badge and an optional menu bar item
+- iCloud sync (beta, off by default): feeds, their groups and the read articles stay the same on all your Macs
 - Three widgets (small, medium, large): **Unread** (everything, or one group, topic or saved search that you choose),
   **Counters** (unread numbers per group, topic, saved search or feed) and **Top Stories** (the stories most sources report on)
 - Shortcuts actions through App Intents

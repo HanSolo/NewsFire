@@ -1,0 +1,742 @@
+//
+//  CloudSync.swift
+//  NewsFire
+//
+//  Syncs the feeds (address, name, group) and which articles are read between the Macs of one
+//  iCloud account, with CKSyncEngine and the private CloudKit database. Articles themselves are not
+//  synced: every Mac downloads them from the feeds.
+//
+//  Two kinds of records live in one zone:
+//    "feed-<key>"  address, name and group of a feed. The key is a hash of the feed address, so the
+//                  same feed added on two Macs becomes one record, not two feeds.
+//    "read-<key>"  the read articles of that feed, as 64-bit hashes of their guids, oldest first.
+//
+//  Read state only grows: an article that is read on one Mac is read on all. Marking an article
+//  as unread again is not synced. Feeds and groups are matched by address and by name.
+//
+
+import Foundation
+import SwiftData
+import CloudKit
+import CryptoKit
+import Observation
+import AppKit
+
+// MARK: - Names and hashes
+
+nonisolated enum CloudKeys {
+    static let containerID : String = "iCloud.eu.hansolo.NewsFire"
+    static let zoneName    : String = "NewsFire"
+    static let feedPrefix  : String = "feed-"
+    static let readPrefix  : String = "read-"
+    static let feedType    : String = "Feed"
+    static let readType    : String = "ReadState"
+    /// How many read articles are kept per feed in the cloud.
+    static let maxHashes   : Int    = 2000
+
+    /// The same feed gets the same key on every Mac: lower case, https, no trailing slash.
+    static func feedKey(_ url: URL) -> String {
+        var text: String = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.hasPrefix("http://") { text = "https://" + String(text.dropFirst("http://".count)) }
+        while text.hasSuffix("/") { text.removeLast() }
+        let digest: SHA256.Digest = SHA256.hash(data: Data(text.utf8))
+        var hex: String = ""
+        for byte in digest.prefix(16) { hex += String(format: "%02x", byte) }
+        return hex
+    }
+
+    static func articleHash(_ guid: String) -> Int64 {
+        let digest: SHA256.Digest = SHA256.hash(data: Data(guid.utf8))
+        let bytes: Data = Data(digest.prefix(8))
+        return bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int64 in
+            raw.loadUnaligned(as: Int64.self)
+        }
+    }
+
+    static func encode(_ hashes: [Int64]) -> Data {
+        var data: Data = Data()
+        data.reserveCapacity(hashes.count * 8)
+        for hash in hashes {
+            withUnsafeBytes(of: hash) { (raw: UnsafeRawBufferPointer) in data.append(contentsOf: raw) }
+        }
+        return data
+    }
+
+    static func decode(_ data: Data) -> [Int64] {
+        let count: Int = data.count / 8
+        var result: [Int64] = []
+        result.reserveCapacity(count)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            for index in 0..<count {
+                result.append(raw.loadUnaligned(fromByteOffset: index * 8, as: Int64.self))
+            }
+        }
+        return result
+    }
+}
+
+/// Everything the sync keeps between two launches.
+nonisolated struct CloudSyncFile: Codable {
+    var engineState  : Data?             = nil
+    /// Change tags of the records, by record name, so a save is not taken for a conflict.
+    var systemFields : [String: Data]    = [:]
+    /// Feed key -> signature of the feed at the last upload or download.
+    var pushedFeeds  : [String: String]  = [:]
+    /// Feed key -> hashes of the read articles, oldest first.
+    var read         : [String: [Int64]] = [:]
+
+    static var fileURL: URL {
+        let base: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder: URL = base.appendingPathComponent("NewsFire", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("CloudSync.json")
+    }
+}
+
+// MARK: - The sync
+
+@MainActor
+@Observable
+final class CloudSync: CKSyncEngineDelegate {
+    static let shared: CloudSync = CloudSync()
+    static let enabledKey: String = "iCloudSyncEnabled"
+
+    /// What the settings show.
+    private(set) var status   : String = "Off"
+    private(set) var lastSync : Date?  = nil
+
+    @ObservationIgnored private var engine        : CKSyncEngine?
+    @ObservationIgnored private var starting      : Bool                  = false
+    @ObservationIgnored private var modelContext  : ModelContext?
+    @ObservationIgnored private var file          : CloudSyncFile         = CloudSyncFile()
+    @ObservationIgnored private var readSets      : [String: Set<Int64>]  = [:]
+
+    @ObservationIgnored private var feedsDirty        : Bool            = false
+    @ObservationIgnored private var dirtyReadFeeds    : Set<UUID>       = Set<UUID>()
+    @ObservationIgnored private var reconcileTask     : Task<Void, Never>?
+    @ObservationIgnored private var reconcileSince    : Date?
+    @ObservationIgnored private var saveTask          : Task<Void, Never>?
+    @ObservationIgnored private var timerTask         : Task<Void, Never>?
+    @ObservationIgnored private var lastSyncRequest   : Date            = .distantPast
+    @ObservationIgnored private var saveObserver      : NSObjectProtocol?
+    @ObservationIgnored private var activeObserver    : NSObjectProtocol?
+
+    private var zoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: CloudKeys.zoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    private init() {}
+
+    var isOn: Bool { engine != nil }
+
+    // MARK: Switching on and off
+
+    /// Called once at launch.
+    func startIfEnabled(context: ModelContext) {
+        modelContext = context
+        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        start()
+    }
+
+    func setEnabled(_ enabled: Bool, context: ModelContext) {
+        modelContext = context
+        UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+        if enabled { start() } else { stop(forgetState: true); status = "Off" }
+    }
+
+    private func start() {
+        guard engine == nil, !starting, modelContext != nil else { return }
+        if AppContainer.isFallback {
+            status = "Paused: NewsFire had to start with an empty database, so nothing is synced."
+            return
+        }
+
+        starting = true
+        status   = "Connecting to iCloud…"
+
+        Task { @MainActor in
+            defer { starting = false }
+
+            let container: CKContainer = CKContainer(identifier: CloudKeys.containerID)
+            let account: CKAccountStatus
+            do {
+                account = try await container.accountStatus()
+            } catch {
+                status = "iCloud is not available: \(error.localizedDescription)"
+                return
+            }
+            guard account == .available else {
+                status = Self.message(for: account)
+                return
+            }
+
+            loadFile()
+            let state: CKSyncEngine.State.Serialization? = decodeState(file.engineState)
+            let configuration: CKSyncEngine.Configuration = CKSyncEngine.Configuration(
+                database: container.privateCloudDatabase, stateSerialization: state, delegate: self)
+            let created: CKSyncEngine = CKSyncEngine(configuration)
+            engine = created
+
+            created.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            observe()
+            markEverythingDirty()
+            scheduleReconcile(delay: 1)
+            startTimer()
+            status = "Syncing…"
+        }
+    }
+
+    private func stop(forgetState: Bool) {
+        engine = nil
+        reconcileTask?.cancel()
+        saveTask?.cancel()
+        timerTask?.cancel()
+        if let saveObserver   { NotificationCenter.default.removeObserver(saveObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        saveObserver   = nil
+        activeObserver = nil
+        feedsDirty     = false
+        dirtyReadFeeds = Set<UUID>()
+        if forgetState {
+            file     = CloudSyncFile()
+            readSets = [:]
+            try? FileManager.default.removeItem(at: CloudSyncFile.fileURL)
+        }
+    }
+
+    private static func message(for account: CKAccountStatus) -> String {
+        switch account {
+            case .noAccount            : "Sign in to iCloud in System Settings to sync."
+            case .restricted           : "iCloud is restricted on this Mac."
+            case .temporarilyUnavailable: "iCloud is temporarily unavailable. It will be tried again."
+            default                    : "iCloud is not available."
+        }
+    }
+
+    // MARK: Triggers
+
+    private func observe() {
+        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] (note: Notification) in
+            let updated  : [PersistentIdentifier] = note.userInfo?[ModelContext.NotificationKey.updatedIdentifiers.rawValue]  as? [PersistentIdentifier] ?? []
+            let inserted : [PersistentIdentifier] = note.userInfo?[ModelContext.NotificationKey.insertedIdentifiers.rawValue] as? [PersistentIdentifier] ?? []
+            let deleted  : [PersistentIdentifier] = note.userInfo?[ModelContext.NotificationKey.deletedIdentifiers.rawValue]  as? [PersistentIdentifier] ?? []
+            MainActor.assumeIsolated {
+                self?.contextSaved(updated: updated, inserted: inserted, deleted: deleted)
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
+            MainActor.assumeIsolated { self?.syncNow(minimumGap: 30) }
+        }
+    }
+
+    /// Fetches and sends now, unless that happened a moment ago.
+    func syncNow(minimumGap: TimeInterval = 0) {
+        guard let engine, Date().timeIntervalSince(lastSyncRequest) >= minimumGap else { return }
+        lastSyncRequest = .now
+        Task { @MainActor in
+            do {
+                try await engine.fetchChanges()
+                try await engine.sendChanges()
+            } catch {
+                status = "Sync failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Without push messages (or when one is missed) the changes of the other Macs are fetched now and then.
+    private func startTimer() {
+        timerTask?.cancel()
+        timerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(600))
+                guard !Task.isCancelled else { return }
+                self?.syncNow(minimumGap: 300)
+            }
+        }
+    }
+
+    private func contextSaved(updated: [PersistentIdentifier], inserted: [PersistentIdentifier], deleted: [PersistentIdentifier]) {
+        guard engine != nil, let modelContext else { return }
+
+        if !inserted.isEmpty || !deleted.isEmpty { feedsDirty = true }
+        for identifier in updated {
+            if let article = modelContext.model(for: identifier) as? Article {
+                if let feedID = article.feed?.id { dirtyReadFeeds.insert(feedID) }
+            } else {
+                feedsDirty = true      // a feed or a group changed
+            }
+        }
+        if feedsDirty || !dirtyReadFeeds.isEmpty { scheduleReconcile() }
+    }
+
+    private func markEverythingDirty() {
+        guard let modelContext else { return }
+        feedsDirty = true
+        let feeds: [Feed] = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
+        for feed in feeds where !feed.isSavedPages { dirtyReadFeeds.insert(feed.id) }
+    }
+
+    /// Looks at the local changes once things have been quiet for a few seconds, at the latest after a minute.
+    private func scheduleReconcile(delay: Double = 4) {
+        let now: Date = .now
+        if reconcileSince == nil { reconcileSince = now }
+        let waited: TimeInterval = now.timeIntervalSince(reconcileSince ?? now)
+        let wait: Double = waited >= 60 ? 0.1 : delay
+
+        reconcileTask?.cancel()
+        reconcileTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.reconcileSince = nil
+            self.reconcileLocal()
+        }
+    }
+
+    // MARK: Local changes -> cloud
+
+    private func signature(of feed: Feed) -> String {
+        "\(feed.feedURL.absoluteString)|\(feed.title)|\(feed.siteURL?.absoluteString ?? "")|\(feed.folder?.name ?? "")"
+    }
+
+    private func feedRecordID(_ key: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: CloudKeys.feedPrefix + key, zoneID: zoneID)
+    }
+
+    private func readRecordID(_ key: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: CloudKeys.readPrefix + key, zoneID: zoneID)
+    }
+
+    private func feedsByKey() -> [String: Feed] {
+        guard let modelContext else { return [:] }
+        let feeds: [Feed] = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
+        var result: [String: Feed] = [:]
+        for feed in feeds where !feed.isSavedPages { result[CloudKeys.feedKey(feed.feedURL)] = feed }
+        return result
+    }
+
+    private func reconcileLocal() {
+        guard let engine, !AppContainer.isFallback else { return }
+
+        let local: [String: Feed] = feedsByKey()
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+
+        if feedsDirty {
+            feedsDirty = false
+
+            for (key, feed) in local {
+                let current: String = signature(of: feed)
+                if file.pushedFeeds[key] != current {
+                    file.pushedFeeds[key] = current
+                    changes.append(.saveRecord(feedRecordID(key)))
+                }
+            }
+
+            // Feeds that were synced before and are gone now. If every feed is gone, that is more likely a
+            // problem with the database than a decision, so nothing is deleted in the cloud then.
+            var gone: [String] = []
+            for key in file.pushedFeeds.keys where local[key] == nil { gone.append(key) }
+            let looksLikeLoss: Bool = local.isEmpty && file.pushedFeeds.count > 3
+            if !looksLikeLoss {
+                for key in gone {
+                    file.pushedFeeds[key]   = nil
+                    file.read[key]          = nil
+                    readSets[key]           = nil
+                    file.systemFields[CloudKeys.feedPrefix + key] = nil
+                    file.systemFields[CloudKeys.readPrefix + key] = nil
+                    engine.state.remove(pendingRecordZoneChanges: [.saveRecord(feedRecordID(key)), .saveRecord(readRecordID(key))])
+                    changes.append(.deleteRecord(feedRecordID(key)))
+                    changes.append(.deleteRecord(readRecordID(key)))
+                }
+            }
+        }
+
+        if !dirtyReadFeeds.isEmpty {
+            var byID: [UUID: (key: String, feed: Feed)] = [:]
+            for (key, feed) in local { byID[feed.id] = (key, feed) }
+
+            for feedID in dirtyReadFeeds {
+                guard let entry = byID[feedID] else { continue }
+                var known: Set<Int64> = readSets[entry.key] ?? Set<Int64>()
+                var added: [Int64] = []
+                for article in entry.feed.articles where article.isRead {
+                    let hash: Int64 = CloudKeys.articleHash(article.guid)
+                    if known.insert(hash).inserted { added.append(hash) }
+                }
+                guard !added.isEmpty else { continue }
+
+                var list: [Int64] = file.read[entry.key] ?? []
+                list.append(contentsOf: added)
+                if list.count > CloudKeys.maxHashes { list.removeFirst(list.count - CloudKeys.maxHashes) }
+                file.read[entry.key]    = list
+                readSets[entry.key]     = Set<Int64>(list)
+                changes.append(.saveRecord(readRecordID(entry.key)))
+            }
+            dirtyReadFeeds = Set<UUID>()
+        }
+
+        if !changes.isEmpty {
+            engine.state.add(pendingRecordZoneChanges: changes)
+            scheduleFileSave()
+        }
+    }
+
+    // MARK: Read state for new articles
+
+    /// The hashes of the articles that are known to be read on another Mac. Empty when sync is off.
+    func syncedRead(for feed: Feed) -> Set<Int64> {
+        guard engine != nil, !readSets.isEmpty else { return Set<Int64>() }
+        return readSets[CloudKeys.feedKey(feed.feedURL)] ?? Set<Int64>()
+    }
+
+    // MARK: Building records
+
+    private func encodedSystemFields(_ record: CKRecord) -> Data {
+        let coder: NSKeyedArchiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: coder)
+        coder.finishEncoding()
+        return coder.encodedData
+    }
+
+    private func baseRecord(type: String, id: CKRecord.ID) -> CKRecord {
+        if let data = file.systemFields[id.recordName],
+           let coder = try? NSKeyedUnarchiver(forReadingFrom: data) {
+            coder.requiresSecureCoding = true
+            let restored: CKRecord? = CKRecord(coder: coder)
+            coder.finishDecoding()
+            if let restored { return restored }
+        }
+        return CKRecord(recordType: type, recordID: id)
+    }
+
+    private func buildRecord(_ id: CKRecord.ID, feeds: [String: Feed]) -> CKRecord? {
+        let name: String = id.recordName
+
+        if name.hasPrefix(CloudKeys.feedPrefix) {
+            let key: String = String(name.dropFirst(CloudKeys.feedPrefix.count))
+            guard let feed = feeds[key] else { return nil }
+            let record: CKRecord = baseRecord(type: CloudKeys.feedType, id: id)
+            record["url"]     = feed.feedURL.absoluteString as CKRecordValue
+            record["title"]   = feed.title as CKRecordValue
+            record["siteURL"] = (feed.siteURL?.absoluteString ?? "") as CKRecordValue
+            record["folder"]  = (feed.folder?.name ?? "") as CKRecordValue
+            return record
+        }
+
+        if name.hasPrefix(CloudKeys.readPrefix) {
+            let key: String = String(name.dropFirst(CloudKeys.readPrefix.count))
+            guard let hashes = file.read[key], !hashes.isEmpty else { return nil }
+            let record: CKRecord = baseRecord(type: CloudKeys.readType, id: id)
+            record["read"] = CloudKeys.encode(hashes) as CKRecordValue
+            return record
+        }
+        return nil
+    }
+
+    // MARK: CKSyncEngineDelegate
+
+    func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        switch event {
+            case .stateUpdate(let update):
+                file.engineState = try? JSONEncoder().encode(update.stateSerialization)
+                scheduleFileSave()
+
+            case .accountChange(let change):
+                handleAccount(change)
+
+            case .fetchedDatabaseChanges(let changes):
+                handleDatabaseChanges(changes, engine: syncEngine)
+
+            case .fetchedRecordZoneChanges(let changes):
+                handleFetched(changes)
+
+            case .sentRecordZoneChanges(let sent):
+                handleSent(sent, engine: syncEngine)
+
+            case .willFetchChanges, .willSendChanges:
+                status = "Syncing…"
+
+            case .didFetchChanges, .didSendChanges:
+                lastSync = .now
+                status   = "Up to date"
+
+            default:
+                break
+        }
+    }
+
+    func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        let scope: CKSyncEngine.SendChangesOptions.Scope = context.options.scope
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+        for change in syncEngine.state.pendingRecordZoneChanges where scope.contains(change) {
+            changes.append(change)
+            if changes.count >= 50 { break }
+        }
+        guard !changes.isEmpty else { return nil }
+
+        let feeds: [String: Feed] = feedsByKey()
+        var toSave   : [CKRecord]    = []
+        var toDelete : [CKRecord.ID] = []
+        for change in changes {
+            switch change {
+                case .saveRecord(let id):
+                    if let record = buildRecord(id, feeds: feeds) {
+                        toSave.append(record)
+                    } else {
+                        syncEngine.state.remove(pendingRecordZoneChanges: [change])   // nothing left to send
+                    }
+                case .deleteRecord(let id):
+                    toDelete.append(id)
+                @unknown default:
+                    break
+            }
+        }
+
+        if toSave.isEmpty && toDelete.isEmpty {
+            return await nextRecordZoneChangeBatch(context, syncEngine: syncEngine)
+        }
+        return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
+    }
+
+    // MARK: Events
+
+    private func handleAccount(_ change: CKSyncEngine.Event.AccountChange) {
+        switch change.changeType {
+            case .signIn:
+                break
+            case .signOut, .switchAccounts:
+                // The data of the old account must not end up in the new one.
+                stop(forgetState: true)
+                UserDefaults.standard.set(false, forKey: Self.enabledKey)
+                status = "The iCloud account changed. Turn sync on again to start over."
+            @unknown default:
+                break
+        }
+    }
+
+    private func handleDatabaseChanges(_ changes: CKSyncEngine.Event.FetchedDatabaseChanges, engine: CKSyncEngine) {
+        for deletion in changes.deletions where deletion.zoneID == zoneID {
+            // The data in iCloud was deleted (or reset): upload everything again.
+            file.systemFields = [:]
+            file.pushedFeeds  = [:]
+            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            markEverythingDirty()
+            scheduleReconcile(delay: 1)
+        }
+    }
+
+    private func handleFetched(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) {
+        guard let modelContext else { return }
+        var feeds: [String: Feed] = feedsByKey()
+        var readChanged: Bool = false
+        var feedsChanged: Bool = false
+
+        for modification in changes.modifications {
+            let record: CKRecord = modification.record
+            file.systemFields[record.recordID.recordName] = encodedSystemFields(record)
+
+            switch record.recordType {
+                case CloudKeys.feedType:
+                    if applyRemoteFeed(record, feeds: &feeds, context: modelContext) { feedsChanged = true }
+                case CloudKeys.readType:
+                    if applyRemoteRead(record, feeds: feeds) { readChanged = true }
+                default:
+                    break
+            }
+        }
+
+        for deletion in changes.deletions {
+            let name: String = deletion.recordID.recordName
+            file.systemFields[name] = nil
+            guard name.hasPrefix(CloudKeys.feedPrefix) else { continue }
+            let key: String = String(name.dropFirst(CloudKeys.feedPrefix.count))
+            if let feed = feeds[key] {
+                removeLocal(feed, context: modelContext)
+                feeds[key] = nil
+                feedsChanged = true
+            }
+            file.pushedFeeds[key] = nil
+            file.read[key]        = nil
+            readSets[key]         = nil
+        }
+
+        if feedsChanged || readChanged {
+            try? modelContext.save()
+            if feedsChanged {
+                let all: [Feed] = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
+                SyncManager.shared.reconcile(feeds: all, context: modelContext)   // start the updates of new feeds
+            }
+            SyncManager.shared.publishSnapshot(context: modelContext)
+        }
+        scheduleFileSave()
+    }
+
+    private func handleSent(_ sent: CKSyncEngine.Event.SentRecordZoneChanges, engine: CKSyncEngine) {
+        for saved in sent.savedRecords {
+            file.systemFields[saved.recordID.recordName] = encodedSystemFields(saved)
+        }
+        for id in sent.deletedRecordIDs {
+            file.systemFields[id.recordName] = nil
+        }
+
+        var readChanged: Bool = false
+        for failure in sent.failedRecordSaves {
+            let id: CKRecord.ID = failure.record.recordID
+            let name: String = id.recordName
+
+            switch failure.error.code {
+                case .serverRecordChanged:
+                    guard let server = failure.error.serverRecord, let modelContext else { break }
+                    file.systemFields[name] = encodedSystemFields(server)
+                    var feeds: [String: Feed] = feedsByKey()
+                    if name.hasPrefix(CloudKeys.readPrefix) {
+                        // Read state is merged, then sent again with the articles of both Macs.
+                        if applyRemoteRead(server, feeds: feeds) { readChanged = true }
+                        engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+                    } else if server.recordType == CloudKeys.feedType {
+                        // Same feed on two Macs: what is in iCloud counts.
+                        _ = applyRemoteFeed(server, feeds: &feeds, context: modelContext)
+                        try? modelContext.save()
+                    }
+
+                case .zoneNotFound:
+                    engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+                    engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+
+                case .unknownItem:
+                    file.systemFields[name] = nil
+                    engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+
+                default:
+                    status = "iCloud: \(failure.error.localizedDescription)"
+            }
+        }
+
+        if readChanged, let modelContext {
+            try? modelContext.save()
+            SyncManager.shared.publishSnapshot(context: modelContext)
+        }
+        scheduleFileSave()
+    }
+
+    // MARK: Cloud -> local
+
+    private func folderName(of feed: Feed) -> String { feed.folder?.name ?? "" }
+
+    private func setFolder(of feed: Feed, to name: String, context: ModelContext) {
+        if name.isEmpty {
+            feed.folder = nil
+            return
+        }
+        let folders: [Folder] = (try? context.fetch(FetchDescriptor<Folder>())) ?? []
+        for folder in folders where folder.name == name {
+            feed.folder = folder
+            return
+        }
+        let created: Folder = Folder(name: name)
+        context.insert(created)
+        feed.folder = created
+    }
+
+    /// Returns true if a feed was added or moved.
+    private func applyRemoteFeed(_ record: CKRecord, feeds: inout [String: Feed], context: ModelContext) -> Bool {
+        let name: String = record.recordID.recordName
+        guard name.hasPrefix(CloudKeys.feedPrefix),
+              let urlText = record["url"] as? String,
+              let url = URL(string: urlText) else { return false }
+
+        let key: String = String(name.dropFirst(CloudKeys.feedPrefix.count))
+        let remoteFolder: String = record["folder"] as? String ?? ""
+        var changed: Bool = false
+
+        if let feed = feeds[key] {
+            // A feed that exists here keeps its name; only the group follows.
+            if folderName(of: feed) != remoteFolder {
+                setFolder(of: feed, to: remoteFolder, context: context)
+                changed = true
+            }
+            file.pushedFeeds[key] = signature(of: feed)
+        } else {
+            let remoteTitle: String = record["title"] as? String ?? ""
+            let title: String = remoteTitle.isEmpty ? (url.host ?? urlText) : remoteTitle
+            var siteURL: URL? = nil
+            if let siteText = record["siteURL"] as? String, !siteText.isEmpty { siteURL = URL(string: siteText) }
+
+            let feed: Feed = Feed(title: title, feedURL: url, siteURL: siteURL)
+            context.insert(feed)
+            setFolder(of: feed, to: remoteFolder, context: context)
+            feeds[key] = feed
+            file.pushedFeeds[key] = signature(of: feed)
+            changed = true
+        }
+        return changed
+    }
+
+    /// Takes over the read articles of another Mac. Returns true if an article was marked as read here.
+    private func applyRemoteRead(_ record: CKRecord, feeds: [String: Feed]) -> Bool {
+        let name: String = record.recordID.recordName
+        guard name.hasPrefix(CloudKeys.readPrefix), let data = record["read"] as? Data else { return false }
+
+        let key: String = String(name.dropFirst(CloudKeys.readPrefix.count))
+        var known: Set<Int64> = readSets[key] ?? Set<Int64>()
+        var list: [Int64] = file.read[key] ?? []
+        var fresh: Set<Int64> = Set<Int64>()
+
+        for hash in CloudKeys.decode(data) where known.insert(hash).inserted {
+            fresh.insert(hash)
+            list.append(hash)
+        }
+        if list.count > CloudKeys.maxHashes { list.removeFirst(list.count - CloudKeys.maxHashes) }
+        file.read[key] = list
+        readSets[key]  = known
+
+        // Only what is new is applied, so an article that was marked as unread here stays unread.
+        guard !fresh.isEmpty, let feed = feeds[key] else { return false }
+        var marked: Bool = false
+        for article in feed.articles where !article.isRead {
+            if fresh.contains(CloudKeys.articleHash(article.guid)) {
+                article.isRead = true
+                marked = true
+            }
+        }
+        return marked
+    }
+
+    private func removeLocal(_ feed: Feed, context: ModelContext) {
+        SyncManager.shared.stopMonitoring(feedID: feed.id)
+        for article in feed.articles {
+            ReaderStore.remove(article.id)
+            context.delete(article)
+        }
+        OfflineFeeds.set(false, for: feed.id)
+        context.delete(feed)
+    }
+
+    // MARK: Saved state
+
+    private func decodeState(_ data: Data?) -> CKSyncEngine.State.Serialization? {
+        guard let data else { return nil }
+        return try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
+    }
+
+    private func loadFile() {
+        if let data = try? Data(contentsOf: CloudSyncFile.fileURL),
+           let loaded = try? JSONDecoder().decode(CloudSyncFile.self, from: data) {
+            file = loaded
+        } else {
+            file = CloudSyncFile()
+        }
+        readSets = [:]
+        for (key, list) in file.read { readSets[key] = Set<Int64>(list) }
+    }
+
+    private func scheduleFileSave() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            if let data = try? JSONEncoder().encode(self.file) {
+                try? data.write(to: CloudSyncFile.fileURL, options: .atomic)
+            }
+        }
+    }
+}

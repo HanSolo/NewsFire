@@ -148,6 +148,9 @@ final class SyncManager {
             var notifyTopics: [FollowedTopic] = []
             for topic in TopicStore.load() where topic.notify { notifyTopics.append(topic) }
 
+            // Articles that another Mac has read (iCloud sync) arrive as read.
+            let readElsewhere: Set<Int64> = CloudSync.shared.syncedRead(for: feed)
+
             for parsed in result.articles where known.insert(parsed.guid).inserted {
                 let article: Article = Article(guid: parsed.guid, title: parsed.title, link: parsed.link, published: parsed.published, summary: parsed.summary, contentHTML: parsed.contentHTML, author: parsed.author, imageURL: parsed.imageURL)
                 article.feed = feed
@@ -158,6 +161,11 @@ final class SyncManager {
                 // User rules: mute, favorite, silence or force a notification.
                 let outcome: RuleOutcome = RuleEngine.evaluate(title: parsed.title, summary: parsed.summary, author: parsed.author, feedID: feed.id, rules: rules)
                 if outcome.markRead { article.isRead = true }
+                var isReadElsewhere: Bool = false
+                if !readElsewhere.isEmpty, readElsewhere.contains(CloudKeys.articleHash(parsed.guid)) {
+                    article.isRead = true
+                    isReadElsewhere = true
+                }
                 if outcome.favorite { article.isFavorite = true }
 
                 // A followed topic with notifications on: the first matching one names itself in the alert.
@@ -173,7 +181,7 @@ final class SyncManager {
                     || topicName != nil
                     || (feed.notificationsEnabled && !outcome.silence && !outcome.markRead)
 
-                if wantsNotification, !isFirstSync, notified < Self.maxNotificationsPerSync {
+                if wantsNotification, !isReadElsewhere, !isFirstSync, notified < Self.maxNotificationsPerSync {
                     notified += 1
                     await NotificationManager.shared.notify(article: article, feed: feed, topic: topicName)
                 }
