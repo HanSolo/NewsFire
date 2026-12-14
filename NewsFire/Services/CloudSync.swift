@@ -124,6 +124,10 @@ final class CloudSync: CKSyncEngineDelegate {
     @ObservationIgnored private var feedsDirty        : Bool            = false
     @ObservationIgnored private var dirtyReadFeeds    : Set<UUID>       = Set<UUID>()
     @ObservationIgnored private var allReadDirty      : Bool            = false
+    @ObservationIgnored private var scanning          : Bool            = false
+    @ObservationIgnored private var scanAgain         : Bool            = false
+    @ObservationIgnored private var scannedReadIDs    : Set<UUID>       = Set<UUID>()
+    @ObservationIgnored private var lastReadCount     : Int             = -1
     @ObservationIgnored private var reconcileTask     : Task<Void, Never>?
     @ObservationIgnored private var reconcileSince    : Date?
     @ObservationIgnored private var saveTask          : Task<Void, Never>?
@@ -210,6 +214,9 @@ final class CloudSync: CKSyncEngineDelegate {
         activeObserver = nil
         feedsDirty     = false
         dirtyReadFeeds = Set<UUID>()
+        scannedReadIDs = Set<UUID>()
+        lastReadCount  = -1
+        scanAgain      = false
         if forgetState {
             file     = CloudSyncFile()
             readSets = [:]
@@ -397,40 +404,92 @@ final class CloudSync: CKSyncEngineDelegate {
             }
         }
 
-        if allReadDirty {
-            allReadDirty = false
-            for feed in local.values { dirtyReadFeeds.insert(feed.id) }
-        }
-
-        if !dirtyReadFeeds.isEmpty {
-            var byID: [UUID: (key: String, feed: Feed)] = [:]
-            for (key, feed) in local { byID[feed.id] = (key, feed) }
-
-            for feedID in dirtyReadFeeds {
-                guard let entry = byID[feedID] else { continue }
-                var known: Set<Int64> = readSets[entry.key] ?? Set<Int64>()
-                var added: [Int64] = []
-                for article in entry.feed.articles where article.isRead {
-                    let hash: Int64 = CloudKeys.articleHash(article.guid)
-                    if known.insert(hash).inserted { added.append(hash) }
-                }
-                guard !added.isEmpty else { continue }
-
-                var list: [Int64] = file.read[entry.key] ?? []
-                list.append(contentsOf: added)
-                if list.count > CloudKeys.maxHashes { list.removeFirst(list.count - CloudKeys.maxHashes) }
-                file.read[entry.key]    = list
-                readSets[entry.key]     = Set<Int64>(list)
-                changes.append(.saveRecord(readRecordID(entry.key)))
-            }
-            dirtyReadFeeds = Set<UUID>()
-        }
+        let readDirty: Bool = allReadDirty || !dirtyReadFeeds.isEmpty
+        allReadDirty   = false
+        dirtyReadFeeds = Set<UUID>()
 
         log.info("Local check: \(changes.count) records to send")
         if !changes.isEmpty {
             engine.state.add(pendingRecordZoneChanges: changes)
             scheduleFileSave()
         }
+        if readDirty { startReadScan() }
+    }
+
+    // MARK: Read state scan
+
+    /// Looks for articles that were read since the last look. Every article is looked at once only, and the work
+    /// is done in small slices, so the app stays responsive even with thousands of articles.
+    private func startReadScan() {
+        if scanning {
+            scanAgain = true
+            return
+        }
+        scanning = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.scanRead()
+            self.scanning = false
+            if self.scanAgain {
+                self.scanAgain = false
+                self.startReadScan()
+            }
+        }
+    }
+
+    private func scanRead() async {
+        guard let modelContext, engine != nil, !AppContainer.isFallback else { return }
+
+        // One cheap count first: nothing changed, nothing to do.
+        let readPredicate: Predicate<Article> = #Predicate<Article> { $0.isRead }
+        let total: Int = (try? modelContext.fetchCount(FetchDescriptor<Article>(predicate: readPredicate))) ?? 0
+        if total == lastReadCount { return }
+
+        // Only id and guid are loaded, not the (large) article texts.
+        var descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: readPredicate)
+        descriptor.propertiesToFetch = [\Article.id, \Article.guid]
+        let readArticles: [Article] = (try? modelContext.fetch(descriptor)) ?? []
+
+        var added: [String: [Int64]] = [:]
+        var keysByFeed: [UUID: String] = [:]
+        var handled: Int = 0
+
+        for article in readArticles {
+            handled += 1
+            if handled % 250 == 0 { await Task.yield() }
+            if scannedReadIDs.contains(article.id) { continue }
+            scannedReadIDs.insert(article.id)
+
+            guard let feed = article.feed, !feed.isSavedPages else { continue }
+            let key: String
+            if let cached = keysByFeed[feed.id] {
+                key = cached
+            } else {
+                key = CloudKeys.feedKey(feed.feedURL)
+                keysByFeed[feed.id] = key
+            }
+            let hash: Int64 = CloudKeys.articleHash(article.guid)
+            if readSets[key, default: Set<Int64>()].insert(hash).inserted {
+                added[key, default: [Int64]()].append(hash)
+            }
+        }
+        lastReadCount = total
+
+        guard let engine, !added.isEmpty else { return }
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+        for (key, hashes) in added {
+            var list: [Int64] = file.read[key] ?? []
+            list.append(contentsOf: hashes)
+            if list.count > CloudKeys.maxHashes {
+                list.removeFirst(list.count - CloudKeys.maxHashes)
+                readSets[key] = Set<Int64>(list)
+            }
+            file.read[key] = list
+            changes.append(.saveRecord(readRecordID(key)))
+        }
+        engine.state.add(pendingRecordZoneChanges: changes)
+        scheduleFileSave()
+        log.info("Read scan: \(added.count) feeds with new read articles")
     }
 
     // MARK: Read state for new articles

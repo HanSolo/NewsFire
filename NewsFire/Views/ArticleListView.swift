@@ -106,9 +106,16 @@ struct ArticleListView: View {
         return list
     }
 
+    /// One row of the list. The id is read once and kept here: `Article.id` goes through SwiftData and builds a
+    /// key path every time, and the list asks for the id of each row again and again while it compares rows.
+    private struct ListRow: Identifiable {
+        let id      : UUID
+        let article : Article
+    }
+
     private struct DaySection {
         let day   : Date?
-        var items : [Article]
+        var items : [ListRow]
 
         var title: String {
             guard let day else { return "Undated" }
@@ -125,10 +132,11 @@ struct ArticleListView: View {
         var result: [DaySection] = []
         for article in list {
             let day: Date? = article.published.map { calendar.startOfDay(for: $0) }
+            let row: ListRow = ListRow(id: article.id, article: article)
             if let last = result.last, last.day == day {
-                result[result.count - 1].items.append(article)
+                result[result.count - 1].items.append(row)
             } else {
-                result.append(DaySection(day: day, items: [article]))
+                result.append(DaySection(day: day, items: [row]))
             }
         }
         return result
@@ -157,7 +165,8 @@ struct ArticleListView: View {
         List(selection: $selectedArticle) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 Section {
-                    ForEach(section.items) { article in
+                    ForEach(section.items) { (item: ListRow) in
+                        let article: Article = item.article
                         row(article, lookup: lookup)
 
                         if groupStories, expandedStories.contains(article.id), let story = stories[article.id] {
@@ -822,8 +831,27 @@ struct ArticleRow: View {
     }
 
     private func plainPreview(_ article: Article) -> String? {
+        PreviewCache.text(for: article)
+    }
+}
+
+/// The plain-text preview of an article. Cleaning the HTML takes a while, and every row of the list
+/// asks for it each time the list is drawn, so the result is kept.
+enum PreviewCache {
+    private static let cache: NSCache<NSUUID, NSString> = {
+        let created: NSCache<NSUUID, NSString> = NSCache<NSUUID, NSString>()
+        created.countLimit = 6000
+        return created
+    }()
+
+    static func text(for article: Article) -> String? {
+        let key: NSUUID = article.id as NSUUID
+        if let hit = cache.object(forKey: key) {
+            return hit.length == 0 ? nil : (hit as String)
+        }
         let source: String = article.summary ?? article.contentHTML ?? ""
-        guard !source.isEmpty else { return nil }
-        return HTMLText.plain(source, limit: 240)
+        let text: String = source.isEmpty ? "" : HTMLText.plain(source, limit: 240)
+        cache.setObject(text as NSString, forKey: key)
+        return text.isEmpty ? nil : text
     }
 }
