@@ -144,11 +144,14 @@ struct ArticleListView: View {
     }
 
     var body: some View {
-        let shown: [Article] = groupStories ? articles.filter { !hiddenIDs.contains($0.id) } : articles
+        // `articles` goes through every article in the database; evaluate it once for each redraw.
+        let list: [Article] = articles
+        let unreadCount: Int = list.reduce(0) { (sum: Int, article: Article) -> Int in article.isRead ? sum : sum + 1 }
+        let shown: [Article] = groupStories ? list.filter { !hiddenIDs.contains($0.id) } : list
         let sections: [DaySection] = daySections(of: shown)
         let lookup: [UUID: Article] = stories.isEmpty
             ? [UUID: Article]()
-            : Dictionary(articles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            : Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         ScrollViewReader { proxy in
         List(selection: $selectedArticle) {
@@ -184,7 +187,7 @@ struct ArticleListView: View {
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .overlay {
-            if articles.isEmpty {
+            if list.isEmpty {
                 ContentUnavailableView("No Articles",systemImage: "tray",description: Text("Add a feed from the sidebar to get started."))
             }
         }
@@ -219,7 +222,7 @@ struct ArticleListView: View {
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
                 }
-                .disabled(articles.allSatisfy(\.isRead))
+                .disabled(list.allSatisfy(\.isRead))
                 .help("Mark All as Read")
                 .accessibilityLabel("Mark All as Read")
             }
@@ -289,10 +292,10 @@ struct ArticleListView: View {
             }
         }
         .task(id: ClusterKey(enabled : groupStories,
-                             count   : articles.count,
-                             first   : articles.first?.id,
+                             count   : list.count,
+                             first   : list.first?.id,
                              ai      : usesAI ? aiStore.revision : -1,
-                             unread  : articles.filter { !$0.isRead }.count,
+                             unread  : unreadCount,
                              open    : expandedStories.count,
                              chosen  : selectedArticle?.id)) {
             await recluster()

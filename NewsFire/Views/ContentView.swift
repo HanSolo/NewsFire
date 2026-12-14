@@ -136,10 +136,15 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showSelectionRequested)) { (note: Notification) in
             showSelection(from: note)
         }
+        // The sidebar numbers wait until the clicks stop; a new change cancels the waiting task.
         .task(id: TopicCountKey(unread: unreadArticles.count, topics: topics)) {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
             refreshTopicCounts()
         }
         .task(id: SearchCountKey(unread: unreadArticles.count, searches: searches)) {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
             refreshSearchCounts()
         }
         .alert("New Group", isPresented: $showingNewFolder) {

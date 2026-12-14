@@ -25,6 +25,7 @@ final class SyncManager {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var inFlight: Set<UUID> = Set<UUID>()
     private var snapshotTask: Task<Void, Never>?
+    private var snapshotPendingSince: Date?
 
     private init() {}
 
@@ -248,10 +249,18 @@ final class SyncManager {
         let unreadCount: Int = (try? context.fetchCount(countDescriptor)) ?? 0
         updateDockBadge(unreadCount: unreadCount)
 
+        // Wait until the changes stop (clicking through articles marks one after the other as read),
+        // but write at the latest 30 seconds after the first change.
+        let now: Date = .now
+        if snapshotPendingSince == nil { snapshotPendingSince = now }
+        let waited: TimeInterval = now.timeIntervalSince(snapshotPendingSince ?? now)
+        let delay: Double = waited >= 30 ? 0.1 : 3
+
         snapshotTask?.cancel()
         snapshotTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
+            snapshotPendingSince = nil
             writeSnapshot(context: context)
         }
     }

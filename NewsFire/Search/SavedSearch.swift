@@ -49,6 +49,22 @@ nonisolated enum SavedSearchStore {
 }
 
 enum SavedSearchMatcher {
+    /// Title, summary and author of an article without case and accents, so a list of hundreds of
+    /// articles isn't folded again for every saved search and every redraw.
+    private static let cache: NSCache<NSUUID, NSString> = NSCache<NSUUID, NSString>()
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    private static func haystack(for article: Article) -> String {
+        let key: NSUUID = article.id as NSUUID
+        if let cached = cache.object(forKey: key) { return cached as String }
+        let text: String = fold(article.title + "\n" + (article.summary ?? "") + "\n" + (article.author ?? ""))
+        cache.setObject(text as NSString, forKey: key)
+        return text
+    }
+
     /// The oldest date an article may have, or nil for "any age". Compute it once per list.
     static func cutoff(for search: SavedSearch) -> Date? {
         guard search.days > 0 else { return nil }
@@ -64,12 +80,10 @@ enum SavedSearchMatcher {
             guard let published = article.published, published >= cutoff else { return false }
         }
 
-        for word in search.words {
-            let found: Bool = article.title.localizedStandardContains(word)
-                || (article.summary ?? "").localizedStandardContains(word)
-                || (article.author ?? "").localizedStandardContains(word)
-            if !found { return false }
-        }
+        let words: [String] = search.words
+        if words.isEmpty { return true }
+        let text: String = haystack(for: article)
+        for word in words where !text.contains(fold(word)) { return false }
         return true
     }
 }
