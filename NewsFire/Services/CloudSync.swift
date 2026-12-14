@@ -111,6 +111,8 @@ final class CloudSync: CKSyncEngineDelegate {
     @ObservationIgnored private var receivedFeeds : Int     = 0
     @ObservationIgnored private var receivedReads : Int     = 0
     @ObservationIgnored private var lastError     : String? = nil
+    @ObservationIgnored private var retryIDs      : Set<CKRecord.ID> = Set<CKRecord.ID>()
+    @ObservationIgnored private var retryTask     : Task<Void, Never>?
     @ObservationIgnored private let log           : Logger  = Logger(subsystem: "eu.hansolo.NewsFire", category: "CloudSync")
 
     @ObservationIgnored private var engine        : CKSyncEngine?
@@ -121,6 +123,7 @@ final class CloudSync: CKSyncEngineDelegate {
 
     @ObservationIgnored private var feedsDirty        : Bool            = false
     @ObservationIgnored private var dirtyReadFeeds    : Set<UUID>       = Set<UUID>()
+    @ObservationIgnored private var allReadDirty      : Bool            = false
     @ObservationIgnored private var reconcileTask     : Task<Void, Never>?
     @ObservationIgnored private var reconcileSince    : Date?
     @ObservationIgnored private var saveTask          : Task<Void, Never>?
@@ -199,6 +202,8 @@ final class CloudSync: CKSyncEngineDelegate {
         reconcileTask?.cancel()
         saveTask?.cancel()
         timerTask?.cancel()
+        retryTask?.cancel()
+        retryIDs = Set<CKRecord.ID>()
         if let saveObserver   { NotificationCenter.default.removeObserver(saveObserver) }
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         saveObserver   = nil
@@ -216,6 +221,19 @@ final class CloudSync: CKSyncEngineDelegate {
         var text: String = "sent \(sentCount), received \(receivedFeeds) feeds and \(receivedReads) read lists"
         if let lastError { text += ". Last problem: \(lastError)" }
         detail = text
+    }
+
+    private func scheduleRetry(of id: CKRecord.ID) {
+        retryIDs.insert(id)
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled, let self, let engine = self.engine else { return }
+            var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+            for retryID in self.retryIDs { changes.append(.saveRecord(retryID)) }
+            self.retryIDs = Set<CKRecord.ID>()
+            engine.state.add(pendingRecordZoneChanges: changes)
+        }
     }
 
     private func report(_ error: String) {
@@ -288,6 +306,14 @@ final class CloudSync: CKSyncEngineDelegate {
             }
         }
         if feedsDirty || !dirtyReadFeeds.isEmpty { scheduleReconcile() }
+    }
+
+    /// Called whenever the read state may have changed (from `SyncManager.publishSnapshot`, which every way of
+    /// marking articles as read ends in). This does not depend on what the save notification contains.
+    func noteLocalChange() {
+        guard engine != nil else { return }
+        allReadDirty = true
+        scheduleReconcile()
     }
 
     private func markEverythingDirty() {
@@ -371,6 +397,11 @@ final class CloudSync: CKSyncEngineDelegate {
             }
         }
 
+        if allReadDirty {
+            allReadDirty = false
+            for feed in local.values { dirtyReadFeeds.insert(feed.id) }
+        }
+
         if !dirtyReadFeeds.isEmpty {
             var byID: [UUID: (key: String, feed: Feed)] = [:]
             for (key, feed) in local { byID[feed.id] = (key, feed) }
@@ -395,6 +426,7 @@ final class CloudSync: CKSyncEngineDelegate {
             dirtyReadFeeds = Set<UUID>()
         }
 
+        log.info("Local check: \(changes.count) records to send")
         if !changes.isEmpty {
             engine.state.add(pendingRecordZoneChanges: changes)
             scheduleFileSave()
@@ -635,7 +667,10 @@ final class CloudSync: CKSyncEngineDelegate {
                     engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
 
                 default:
+                    // The engine drops a record that failed; try it again in two minutes (for example after
+                    // the CloudKit schema has been deployed), instead of treating it as uploaded.
                     report("\(failure.error.code.rawValue) \(failure.error.localizedDescription)")
+                    scheduleRetry(of: id)
             }
         }
 

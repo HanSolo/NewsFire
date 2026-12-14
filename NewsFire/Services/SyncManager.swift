@@ -253,6 +253,7 @@ final class SyncManager {
     /// Updates the Dock badge at once and rewrites the widget data a moment later. Many calls in a row
     /// (a sync, several articles read) lead to one rewrite.
     func publishSnapshot(context: ModelContext) {
+        CloudSync.shared.noteLocalChange()
         let countDescriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate { !$0.isRead })
         let unreadCount: Int = (try? context.fetchCount(countDescriptor)) ?? 0
         updateDockBadge(unreadCount: unreadCount)
