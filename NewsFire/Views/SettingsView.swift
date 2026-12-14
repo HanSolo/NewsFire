@@ -213,6 +213,12 @@ struct SettingsView: View {
 
                 if cloudEnabled {
                     LabeledContent("Status", value: CloudSync.shared.status)
+                    if !CloudSync.shared.detail.isEmpty {
+                        Text(CloudSync.shared.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                     if let last = CloudSync.shared.lastSync {
                         LabeledContent("Last sync", value: last.formatted(date: .abbreviated, time: .shortened))
                     }

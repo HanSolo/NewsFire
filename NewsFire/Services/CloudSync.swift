@@ -21,6 +21,7 @@ import CloudKit
 import CryptoKit
 import Observation
 import AppKit
+import os
 
 // MARK: - Names and hashes
 
@@ -104,6 +105,13 @@ final class CloudSync: CKSyncEngineDelegate {
     /// What the settings show.
     private(set) var status   : String = "Off"
     private(set) var lastSync : Date?  = nil
+    /// Counters and the last problem, so a test on two Macs shows what happened.
+    private(set) var detail   : String = ""
+    @ObservationIgnored private var sentCount     : Int     = 0
+    @ObservationIgnored private var receivedFeeds : Int     = 0
+    @ObservationIgnored private var receivedReads : Int     = 0
+    @ObservationIgnored private var lastError     : String? = nil
+    @ObservationIgnored private let log           : Logger  = Logger(subsystem: "eu.hansolo.NewsFire", category: "CloudSync")
 
     @ObservationIgnored private var engine        : CKSyncEngine?
     @ObservationIgnored private var starting      : Bool                  = false
@@ -204,6 +212,19 @@ final class CloudSync: CKSyncEngineDelegate {
         }
     }
 
+    private func refreshDetail() {
+        var text: String = "sent \(sentCount), received \(receivedFeeds) feeds and \(receivedReads) read lists"
+        if let lastError { text += ". Last problem: \(lastError)" }
+        detail = text
+    }
+
+    private func report(_ error: String) {
+        lastError = error
+        status    = "Problem: \(error)"
+        log.error("\(error, privacy: .public)")
+        refreshDetail()
+    }
+
     private static func message(for account: CKAccountStatus) -> String {
         switch account {
             case .noAccount            : "Sign in to iCloud in System Settings to sync."
@@ -238,7 +259,7 @@ final class CloudSync: CKSyncEngineDelegate {
                 try await engine.fetchChanges()
                 try await engine.sendChanges()
             } catch {
-                status = "Sync failed: \(error.localizedDescription)"
+                report("Sync failed: \(error.localizedDescription)")
             }
         }
     }
@@ -457,7 +478,8 @@ final class CloudSync: CKSyncEngineDelegate {
 
             case .didFetchChanges, .didSendChanges:
                 lastSync = .now
-                status   = "Up to date"
+                if let lastError { status = "Problem: \(lastError)" } else { status = "Up to date" }
+                refreshDetail()
 
             default:
                 break
@@ -530,9 +552,12 @@ final class CloudSync: CKSyncEngineDelegate {
         var readChanged: Bool = false
         var feedsChanged: Bool = false
 
+        log.info("Fetched \(changes.modifications.count) changed and \(changes.deletions.count) deleted records")
         for modification in changes.modifications {
             let record: CKRecord = modification.record
             file.systemFields[record.recordID.recordName] = encodedSystemFields(record)
+            if record.recordType == CloudKeys.feedType { receivedFeeds += 1 }
+            if record.recordType == CloudKeys.readType { receivedReads += 1 }
 
             switch record.recordType {
                 case CloudKeys.feedType:
@@ -571,6 +596,9 @@ final class CloudSync: CKSyncEngineDelegate {
     }
 
     private func handleSent(_ sent: CKSyncEngine.Event.SentRecordZoneChanges, engine: CKSyncEngine) {
+        log.info("Sent \(sent.savedRecords.count) records, \(sent.failedRecordSaves.count) failed")
+        sentCount += sent.savedRecords.count
+        if sent.failedRecordSaves.isEmpty { lastError = nil }
         for saved in sent.savedRecords {
             file.systemFields[saved.recordID.recordName] = encodedSystemFields(saved)
         }
@@ -607,7 +635,7 @@ final class CloudSync: CKSyncEngineDelegate {
                     engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
 
                 default:
-                    status = "iCloud: \(failure.error.localizedDescription)"
+                    report("\(failure.error.code.rawValue) \(failure.error.localizedDescription)")
             }
         }
 
