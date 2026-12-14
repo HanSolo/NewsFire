@@ -728,6 +728,8 @@ struct ArticleRow: View {
     @AppStorage("rowDisplay") private var rowDisplayRaw: String = RowDisplay.detailed.rawValue
     @AppStorage("readerTitleFont") private var titleFont : String = "sans"
     @AppStorage("readerFont")      private var textFont  : String = "serif"
+    @AppStorage("listTitleSize")   private var titleSize : Double = 13
+    @AppStorage("listTextSize")    private var textSize  : Double = 11
     let article: Article
 
     /// Set for the lead article of a story: how many articles are collapsed under it.
@@ -788,14 +790,14 @@ struct ArticleRow: View {
                 .foregroundStyle(.secondary)
 
                 Text(article.title)
-                    .font(ReaderFonts.swiftUI(titleFont, size: 13).weight(article.isRead ? .semibold : .bold))
+                    .font(ReaderFonts.swiftUI(titleFont, size: CGFloat(titleSize)).weight(article.isRead ? .semibold : .bold))
                     .foregroundStyle(article.isRead ? .secondary : .primary)
                     .lineLimit(3)
 
                 if rowDisplay == .detailed,
                    let summary = plainPreview(article), !summary.isEmpty {
                     Text(summary)
-                        .font(ReaderFonts.swiftUI(textFont, size: 11).weight(.light))
+                        .font(ReaderFonts.swiftUI(textFont, size: CGFloat(textSize)).weight(.light))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }

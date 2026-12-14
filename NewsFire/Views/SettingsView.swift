@@ -18,6 +18,8 @@ struct SettingsView: View {
     @AppStorage("digestInterests")    private var digestInterests    : Bool = true
     @AppStorage("digestBackend")      private var digestBackend      : String = DigestBackend.apple.rawValue
     @AppStorage("rowDisplay")       private var rowDisplayRaw    : String = RowDisplay.detailed.rawValue
+    @AppStorage("listTitleSize")    private var listTitleSize    : Double = 13
+    @AppStorage("listTextSize")     private var listTextSize     : Double = 11
     @AppStorage(RetentionSettings.maxArticlesKey) private var maxArticles : Int = 500
     @AppStorage(RetentionSettings.readDaysKey)    private var readDays    : Int = 0
     @AppStorage("groupStories")     private var groupStories     : Bool   = false
@@ -119,6 +121,13 @@ struct SettingsView: View {
                     ForEach(RowDisplay.allCases) { display in
                         Text(display.label).tag(display.rawValue)
                     }
+                }
+
+                Stepper(value: $listTitleSize, in: 10...22, step: 1) {
+                    Text("Title size in the article list: \(Int(listTitleSize)) pt")
+                }
+                Stepper(value: $listTextSize, in: 9...18, step: 1) {
+                    Text("Preview size in the article list: \(Int(listTextSize)) pt")
                 }
 
                 Toggle("Group articles about the same story (experimental)", isOn: $groupStories)
