@@ -166,7 +166,10 @@ final class SyncManager {
                     article.isRead = true
                     isReadElsewhere = true
                 }
-                if outcome.favorite { article.isFavorite = true }
+                if outcome.favorite {
+                    article.isFavorite = true
+                    CloudSync.shared.noteFavoritesChanged()
+                }
 
                 // A followed topic with notifications on: the first matching one names itself in the alert.
                 var topicName: String?

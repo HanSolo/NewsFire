@@ -98,6 +98,7 @@ struct ArticleDetailView: View {
     private func toggleFavorite() {
         article.isFavorite.toggle()
         try? context.save()
+        CloudSync.shared.noteFavoritesChanged()
     }
 
     // MARK: Page

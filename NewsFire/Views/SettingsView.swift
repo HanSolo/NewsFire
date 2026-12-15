@@ -206,7 +206,7 @@ struct SettingsView: View {
             }
 
             Section("iCloud") {
-                Toggle("Sync feeds and read articles with iCloud (beta)", isOn: $cloudEnabled)
+                Toggle("Sync feeds, read articles and favorites with iCloud (beta)", isOn: $cloudEnabled)
                     .onChange(of: cloudEnabled) { _, enabled in
                         CloudSync.shared.setEnabled(enabled, context: context)
                     }
@@ -226,7 +226,7 @@ struct SettingsView: View {
                         .disabled(!CloudSync.shared.isOn)
                 }
 
-                Text("Keeps your feeds, their groups and the articles you have read the same on all your Macs that use this iCloud account. Articles themselves are not uploaded; each Mac downloads them from the feeds. An article that you mark as unread again is not synced. Feeds are matched by their address and groups by their name. Turn this on for every Mac, and use the same version of NewsFire everywhere.")
+                Text("Keeps your feeds, their groups, the articles you have read and your favorites the same on all your Macs that use this iCloud account. Other articles are not uploaded; each Mac downloads them from the feeds. A favorite is stored with its title, address and the start of its summary, so it stays available on every Mac. An article that you mark as unread again is not synced. Feeds are matched by their address and groups by their name. Turn this on for every Mac, and use the same version of NewsFire everywhere.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

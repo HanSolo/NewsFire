@@ -631,6 +631,7 @@ struct ArticleListView: View {
                 Button(article.isFavorite ? "Remove from Favorites" : "Add to Favorites") {
                     article.isFavorite.toggle()
                     try? context.save()
+                    CloudSync.shared.noteFavoritesChanged()
                 }
                 Button("Mark Articles Above as Read") { markRows(above: true, of: article) }
                 Button("Mark Articles Below as Read") { markRows(above: false, of: article) }
@@ -746,6 +747,7 @@ struct ArticleListView: View {
         guard let article = selectedArticle else { return }
         article.isFavorite.toggle()
         try? context.save()
+        CloudSync.shared.noteFavoritesChanged()
     }
 
     private func markAllRead() {

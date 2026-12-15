@@ -32,6 +32,22 @@ nonisolated enum CloudKeys {
     static let readPrefix  : String = "read-"
     static let feedType    : String = "Feed"
     static let readType    : String = "ReadState"
+    static let favPrefix   : String = "fav-"
+    static let favType     : String = "Favorite"
+    /// How much of the summary of a favorite is kept in the cloud.
+    static let maxSummary  : Int    = 20_000
+
+    /// Record name of a favorite: the feed key and the hash of the article's identifier.
+    static func favoriteName(feedKey: String, hash: Int64) -> String {
+        favPrefix + feedKey + "-" + String(format: "%016llx", UInt64(bitPattern: hash))
+    }
+
+    static func parseFavorite(_ name: String) -> (feedKey: String, hash: Int64)? {
+        guard name.hasPrefix(favPrefix) else { return nil }
+        let parts: [Substring] = name.dropFirst(favPrefix.count).split(separator: "-")
+        guard parts.count == 2, let value = UInt64(parts[1], radix: 16) else { return nil }
+        return (String(parts[0]), Int64(bitPattern: value))
+    }
     /// How many read articles are kept per feed in the cloud.
     static let maxHashes   : Int    = 2000
 
@@ -85,6 +101,8 @@ nonisolated struct CloudSyncFile: Codable {
     var pushedFeeds  : [String: String]  = [:]
     /// Feed key -> hashes of the read articles, oldest first.
     var read         : [String: [Int64]] = [:]
+    /// Record names of the favorites that are in iCloud. Optional, so files written before this existed still load.
+    var favorites    : [String]?         = nil
 
     static var fileURL: URL {
         let base: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -95,6 +113,18 @@ nonisolated struct CloudSyncFile: Codable {
 }
 
 // MARK: - The sync
+
+/// What is kept of a favorite article in iCloud, so another Mac can show it even when the feed no longer lists it.
+fileprivate struct FavoriteSnapshot {
+    let feedKey   : String
+    let guid      : String
+    let title     : String
+    let link      : String
+    let published : Date?
+    let summary   : String
+    let author    : String
+    let imageURL  : String
+}
 
 @MainActor
 @Observable
@@ -124,6 +154,11 @@ final class CloudSync: CKSyncEngineDelegate {
     @ObservationIgnored private var feedsDirty        : Bool            = false
     @ObservationIgnored private var dirtyReadFeeds    : Set<UUID>       = Set<UUID>()
     @ObservationIgnored private var allReadDirty      : Bool            = false
+    @ObservationIgnored private var favoritesDirty    : Bool            = false
+    @ObservationIgnored private var pushedFavorites   : Set<String>     = Set<String>()
+    @ObservationIgnored private var favoriteSnapshots : [String: FavoriteSnapshot] = [:]
+    @ObservationIgnored private var deferredFavorites : [String: CKRecord]         = [:]
+    @ObservationIgnored private var receivedFavorites : Int             = 0
     @ObservationIgnored private var scanning          : Bool            = false
     @ObservationIgnored private var scanAgain         : Bool            = false
     @ObservationIgnored private var scannedReadIDs    : Set<UUID>       = Set<UUID>()
@@ -217,15 +252,19 @@ final class CloudSync: CKSyncEngineDelegate {
         scannedReadIDs = Set<UUID>()
         lastReadCount  = -1
         scanAgain      = false
+        favoritesDirty    = false
+        favoriteSnapshots = [:]
+        deferredFavorites = [:]
         if forgetState {
             file     = CloudSyncFile()
             readSets = [:]
+            pushedFavorites = Set<String>()
             try? FileManager.default.removeItem(at: CloudSyncFile.fileURL)
         }
     }
 
     private func refreshDetail() {
-        var text: String = "sent \(sentCount), received \(receivedFeeds) feeds and \(receivedReads) read lists"
+        var text: String = "sent \(sentCount), received \(receivedFeeds) feeds, \(receivedReads) read lists and \(receivedFavorites) favorites"
         if let lastError { text += ". Last problem: \(lastError)" }
         detail = text
     }
@@ -323,9 +362,17 @@ final class CloudSync: CKSyncEngineDelegate {
         scheduleReconcile()
     }
 
+    /// Called when an article was marked or unmarked as a favorite.
+    func noteFavoritesChanged() {
+        guard engine != nil else { return }
+        favoritesDirty = true
+        scheduleReconcile()
+    }
+
     private func markEverythingDirty() {
         guard let modelContext else { return }
-        feedsDirty = true
+        feedsDirty     = true
+        favoritesDirty = true
         let feeds: [Feed] = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
         for feed in feeds where !feed.isSavedPages { dirtyReadFeeds.insert(feed.id) }
     }
@@ -375,7 +422,8 @@ final class CloudSync: CKSyncEngineDelegate {
         var changes: [CKSyncEngine.PendingRecordZoneChange] = []
 
         if feedsDirty {
-            feedsDirty = false
+            feedsDirty     = false
+            favoritesDirty = true      // the favorites of a feed that is gone go with it
 
             for (key, feed) in local {
                 let current: String = signature(of: feed)
@@ -408,12 +456,74 @@ final class CloudSync: CKSyncEngineDelegate {
         allReadDirty   = false
         dirtyReadFeeds = Set<UUID>()
 
+        if favoritesDirty {
+            favoritesDirty = false
+            changes.append(contentsOf: reconcileFavorites(engine: engine))
+        }
+
         log.info("Local check: \(changes.count) records to send")
         if !changes.isEmpty {
             engine.state.add(pendingRecordZoneChanges: changes)
             scheduleFileSave()
         }
         if readDirty { startReadScan() }
+    }
+
+    // MARK: Favorites
+
+    private func favoriteRecordID(_ name: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: name, zoneID: zoneID)
+    }
+
+    /// The favorites of this Mac, by record name.
+    private func currentFavorites() -> [String: FavoriteSnapshot] {
+        guard let modelContext else { return [:] }
+        let descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate<Article> { $0.isFavorite == true })
+        let articles: [Article] = (try? modelContext.fetch(descriptor)) ?? []
+
+        var result: [String: FavoriteSnapshot] = [:]
+        for article in articles {
+            guard let feed = article.feed, !feed.isSavedPages else { continue }
+            let key: String  = CloudKeys.feedKey(feed.feedURL)
+            let name: String = CloudKeys.favoriteName(feedKey: key, hash: CloudKeys.articleHash(article.guid))
+            result[name] = FavoriteSnapshot(feedKey   : key,
+                                            guid      : article.guid,
+                                            title     : article.title,
+                                            link      : article.link?.absoluteString ?? "",
+                                            published : article.published,
+                                            summary   : String((article.summary ?? "").prefix(CloudKeys.maxSummary)),
+                                            author    : article.author ?? "",
+                                            imageURL  : article.imageURL?.absoluteString ?? "")
+        }
+        return result
+    }
+
+    /// Compares the favorites with what was sent before: new ones are saved, removed ones are deleted in the cloud.
+    private func reconcileFavorites(engine: CKSyncEngine) -> [CKSyncEngine.PendingRecordZoneChange] {
+        let current: [String: FavoriteSnapshot] = currentFavorites()
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+
+        for (name, snapshot) in current where !pushedFavorites.contains(name) {
+            favoriteSnapshots[name] = snapshot
+            pushedFavorites.insert(name)
+            changes.append(.saveRecord(favoriteRecordID(name)))
+        }
+
+        // Without any favorite, but with several in the cloud, the database is more likely damaged than emptied.
+        let looksLikeLoss: Bool = current.isEmpty && pushedFavorites.count > 3
+        if !looksLikeLoss {
+            var gone: [String] = []
+            for name in pushedFavorites where current[name] == nil { gone.append(name) }
+            for name in gone {
+                pushedFavorites.remove(name)
+                favoriteSnapshots[name]  = nil
+                file.systemFields[name]  = nil
+                engine.state.remove(pendingRecordZoneChanges: [.saveRecord(favoriteRecordID(name))])
+                changes.append(.deleteRecord(favoriteRecordID(name)))
+            }
+        }
+        scheduleFileSave()
+        return changes
     }
 
     // MARK: Read state scan
@@ -541,6 +651,24 @@ final class CloudSync: CKSyncEngineDelegate {
             record["read"] = CloudKeys.encode(hashes) as CKRecordValue
             return record
         }
+
+        if name.hasPrefix(CloudKeys.favPrefix) {
+            if favoriteSnapshots[name] == nil {
+                let fresh: [String: FavoriteSnapshot] = currentFavorites()
+                for (key, value) in fresh { favoriteSnapshots[key] = value }
+            }
+            guard let snapshot = favoriteSnapshots[name] else { return nil }
+            let record: CKRecord = baseRecord(type: CloudKeys.favType, id: id)
+            record["feed"]      = snapshot.feedKey as CKRecordValue
+            record["guid"]      = snapshot.guid as CKRecordValue
+            record["title"]     = snapshot.title as CKRecordValue
+            record["link"]      = snapshot.link as CKRecordValue
+            record["summary"]   = snapshot.summary as CKRecordValue
+            record["author"]    = snapshot.author as CKRecordValue
+            record["imageURL"]  = snapshot.imageURL as CKRecordValue
+            record["published"] = snapshot.published as CKRecordValue?
+            return record
+        }
         return nil
     }
 
@@ -631,6 +759,7 @@ final class CloudSync: CKSyncEngineDelegate {
             // The data in iCloud was deleted (or reset): upload everything again.
             file.systemFields = [:]
             file.pushedFeeds  = [:]
+            pushedFavorites   = Set<String>()
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             markEverythingDirty()
             scheduleReconcile(delay: 1)
@@ -642,6 +771,8 @@ final class CloudSync: CKSyncEngineDelegate {
         var feeds: [String: Feed] = feedsByKey()
         var readChanged: Bool = false
         var feedsChanged: Bool = false
+        var favChanged: Bool = false
+        var favoriteRecords: [CKRecord] = []
 
         log.info("Fetched \(changes.modifications.count) changed and \(changes.deletions.count) deleted records")
         for modification in changes.modifications {
@@ -655,14 +786,39 @@ final class CloudSync: CKSyncEngineDelegate {
                     if applyRemoteFeed(record, feeds: &feeds, context: modelContext) { feedsChanged = true }
                 case CloudKeys.readType:
                     if applyRemoteRead(record, feeds: feeds) { readChanged = true }
+                case CloudKeys.favType:
+                    receivedFavorites += 1
+                    favoriteRecords.append(record)
                 default:
                     break
             }
         }
 
+        // Favorites come last, so the feeds they belong to are there. Those whose feed is missing wait for the next batch.
+        var waiting: [CKRecord] = Array(deferredFavorites.values)
+        waiting.append(contentsOf: favoriteRecords)
+        deferredFavorites = [:]
+        for record in waiting {
+            let handled: Bool = applyRemoteFavorite(record, feeds: feeds, context: modelContext, changed: &favChanged)
+            if !handled { deferredFavorites[record.recordID.recordName] = record }
+        }
+
         for deletion in changes.deletions {
             let name: String = deletion.recordID.recordName
             file.systemFields[name] = nil
+
+            if name.hasPrefix(CloudKeys.favPrefix) {
+                pushedFavorites.remove(name)
+                favoriteSnapshots[name] = nil
+                deferredFavorites[name] = nil
+                if let parsed = CloudKeys.parseFavorite(name), let feed = feeds[parsed.feedKey] {
+                    for article in feed.articles where article.isFavorite && CloudKeys.articleHash(article.guid) == parsed.hash {
+                        article.isFavorite = false
+                        favChanged = true
+                    }
+                }
+                continue
+            }
             guard name.hasPrefix(CloudKeys.feedPrefix) else { continue }
             let key: String = String(name.dropFirst(CloudKeys.feedPrefix.count))
             if let feed = feeds[key] {
@@ -675,7 +831,7 @@ final class CloudSync: CKSyncEngineDelegate {
             readSets[key]         = nil
         }
 
-        if feedsChanged || readChanged {
+        if feedsChanged || readChanged || favChanged {
             try? modelContext.save()
             if feedsChanged {
                 let all: [Feed] = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
@@ -710,6 +866,9 @@ final class CloudSync: CKSyncEngineDelegate {
                     if name.hasPrefix(CloudKeys.readPrefix) {
                         // Read state is merged, then sent again with the articles of both Macs.
                         if applyRemoteRead(server, feeds: feeds) { readChanged = true }
+                        engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+                    } else if name.hasPrefix(CloudKeys.favPrefix) {
+                        // The same favorite was sent from two Macs: send it again with the new change tag.
                         engine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
                     } else if server.recordType == CloudKeys.feedType {
                         // Same feed on two Macs: what is in iCloud counts.
@@ -823,6 +982,48 @@ final class CloudSync: CKSyncEngineDelegate {
         return marked
     }
 
+    /// Marks the article as a favorite, or creates it from what is in the cloud. Returns false when the feed is not
+    /// here (yet); `changed` is set when something in the database changed.
+    private func applyRemoteFavorite(_ record: CKRecord, feeds: [String: Feed], context: ModelContext, changed: inout Bool) -> Bool {
+        let name: String = record.recordID.recordName
+        guard let feedKey = record["feed"] as? String,
+              let guid = record["guid"] as? String, !guid.isEmpty else { return true }     // nothing usable: drop it
+        guard let feed = feeds[feedKey] else { return false }
+
+        pushedFavorites.insert(name)      // it is in the cloud already, so it is not sent back
+        scheduleFileSave()
+
+        let wanted: String = guid
+        let descriptor: FetchDescriptor<Article> = FetchDescriptor<Article>(predicate: #Predicate<Article> { $0.guid == wanted })
+        let matches: [Article] = (try? context.fetch(descriptor)) ?? []
+        for article in matches where article.feed?.id == feed.id {
+            if !article.isFavorite {
+                article.isFavorite = true
+                changed = true
+            }
+            return true
+        }
+
+        let linkText: String  = record["link"] as? String ?? ""
+        let imageText: String = record["imageURL"] as? String ?? ""
+        let summary: String   = record["summary"] as? String ?? ""
+        let author: String    = record["author"] as? String ?? ""
+        let article: Article  = Article(guid        : guid,
+                                        title       : record["title"] as? String ?? guid,
+                                        link        : linkText.isEmpty ? nil : URL(string: linkText),
+                                        published   : record["published"] as? Date,
+                                        summary     : summary.isEmpty ? nil : summary,
+                                        contentHTML : nil,
+                                        author      : author.isEmpty ? nil : author,
+                                        imageURL    : imageText.isEmpty ? nil : URL(string: imageText))
+        article.feed       = feed
+        article.isFavorite = true
+        article.isRead     = readSets[feedKey]?.contains(CloudKeys.articleHash(guid)) ?? false
+        context.insert(article)
+        changed = true
+        return true
+    }
+
     private func removeLocal(_ feed: Feed, context: ModelContext) {
         SyncManager.shared.stopMonitoring(feedID: feed.id)
         for article in feed.articles {
@@ -849,6 +1050,7 @@ final class CloudSync: CKSyncEngineDelegate {
         }
         readSets = [:]
         for (key, list) in file.read { readSets[key] = Set<Int64>(list) }
+        pushedFavorites = Set<String>(file.favorites ?? [])
     }
 
     private func scheduleFileSave() {
@@ -856,6 +1058,7 @@ final class CloudSync: CKSyncEngineDelegate {
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }
+            self.file.favorites = Array(self.pushedFavorites)
             if let data = try? JSONEncoder().encode(self.file) {
                 try? data.write(to: CloudSyncFile.fileURL, options: .atomic)
             }

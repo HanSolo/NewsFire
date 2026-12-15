@@ -118,6 +118,7 @@ struct RulesSettingsView: View {
             if outcome.favorite, !article.isFavorite {
                 article.isFavorite = true
                 changed += 1
+                CloudSync.shared.noteFavoritesChanged()
             }
         }
 
